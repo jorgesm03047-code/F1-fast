@@ -1,0 +1,9 @@
+.venv/
+venv/
+.fastf1_cache/
+**/*_cache/
+**/__pycache__/
+*.pyc
+.DS_Store
+.vscode/
+.idea/
