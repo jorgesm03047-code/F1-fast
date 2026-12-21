@@ -33,14 +33,15 @@ class ReplayData:
     drivers: list[str]
     driver_colors: dict[str, str]
     driver_teams: dict[str, str]
+    driver_headshots: dict[str, str]
 
     # Timeline in seconds from session start (shape: [T])
     times: np.ndarray
     t_start: float
     t_end: float
 
-    # Telemetry tensor shape: [T, N_drivers, 9]
-    # Channels: 0:X, 1:Y, 2:Z, 3:Speed, 4:Throttle, 5:Brake, 6:Gear, 7:DRS, 8:Yaw(rad)
+    # Telemetry tensor shape: [T, N_drivers, 10]
+    # Channels: 0:X, 1:Y, 2:Z, 3:Speed, 4:Throttle, 5:Brake, 6:Gear, 7:DRS, 8:Yaw(rad), 9:RPM
     frames: np.ndarray
     # Active mask shape: [T, N_drivers] (True when car has valid position)
     active: np.ndarray
@@ -92,11 +93,15 @@ def build_replay_data(
 
     driver_colors = {d: get_driver_color_safe(d, session) for d in drivers}
     driver_teams: dict[str, str] = {}
+    driver_headshots: dict[str, str] = {}
     if session.results is not None and not session.results.empty:
         for _, r in session.results.iterrows():
             abbr = str(r.get("Abbreviation", "")).strip()
             if abbr:
                 driver_teams[abbr] = str(r.get("TeamName", ""))
+                hs = str(r.get("HeadshotUrl", "") or "").strip()
+                if hs.startswith("http"):
+                    driver_headshots[abbr] = hs
 
     # 1. Pre-extract fastest lap telemetry for each driver + build master track geometry
     fastest_laps: dict[str, tuple[pd.DataFrame, Any]] = {}
@@ -187,7 +192,7 @@ def build_replay_data(
     times = np.linspace(t_start, t_end, n_frames, dtype=np.float64)
 
     n_drv = len(drivers)
-    frames = np.zeros((n_frames, n_drv, 9), dtype=np.float32)
+    frames = np.zeros((n_frames, n_drv, 10), dtype=np.float32)
     active = np.zeros((n_frames, n_drv), dtype=bool)
     lap_numbers = np.zeros((n_frames, n_drv), dtype=np.int16)
     positions = np.full((n_frames, n_drv), n_drv, dtype=np.int16)
@@ -274,6 +279,8 @@ def build_replay_data(
                     idx_d = np.clip(np.searchsorted(ct, times, side="right") - 1, 0, len(ct) - 1)
                     drs_raw = c_clean["DRS"].to_numpy(dtype=np.float32)[order][idx_d]
                     frames[:, d_idx, 7] = (drs_raw >= 10).astype(np.float32)
+                if "RPM" in c_clean.columns:
+                    frames[:, d_idx, 9] = np.interp(times, ct, c_clean["RPM"].to_numpy(dtype=np.float64)[order])
 
         # Per-lap metadata (LapNumber, Compound, Position)
         if laps_df is not None and not laps_df.empty:
@@ -308,6 +315,7 @@ def build_replay_data(
         drivers=drivers,
         driver_colors=driver_colors,
         driver_teams=driver_teams,
+        driver_headshots=driver_headshots,
         times=times,
         t_start=t_start,
         t_end=t_end,

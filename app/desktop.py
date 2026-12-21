@@ -29,7 +29,7 @@ if _qt_platforms.exists():
 import pandas as pd
 import scipy.interpolate  # Preload on main thread (8MB stack) so QThread never overflows importing scipy
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QFont, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -55,6 +55,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.audio_engine import F1AudioEngine, get_power_unit_for_team
 from app.backend import (
     ensure_telemetry_loaded,
     format_laptime,
@@ -67,6 +68,7 @@ from app.backend import (
     sign_in_f1,
     sign_out_f1,
 )
+from app.media_cache import fetch_driver_headshot, fetch_team_car_image
 from app.replay_engine import ReplayData, build_replay_data, sample_replay_frame
 from app.viewport3d import Circuit3DViewport
 from app.widgets import (
@@ -374,6 +376,10 @@ class PitWallWindow(QMainWindow):
         self._last_tick = time.perf_counter()
         self._last_tower_update = 0.0
         self._scrubbing = False
+        self._camera_mode = "orbit"
+        self._media_loaded_for: str = ""
+        self._pixmap_cache: dict[str, QPixmap] = {}
+        self.audio_engine = F1AudioEngine()
 
         self._timer = QTimer(self)
         self._timer.setInterval(16)
@@ -549,8 +555,9 @@ class PitWallWindow(QMainWindow):
 
         splitter.addWidget(tower_frame)
 
-        # Center: GPU OpenGL 3D Circuit Viewport
+        # Center: GPU OpenGL 3D Circuit Viewport + Onboard Real Car Broadcast Overlay
         self.viewport3d = Circuit3DViewport()
+        self._build_onboard_overlay()
         splitter.addWidget(self.viewport3d)
         splitter.setSizes([295, 1165])
         vbox.addWidget(splitter, 1)
@@ -558,7 +565,7 @@ class PitWallWindow(QMainWindow):
         # Bottom: Live Car Telemetry HUD + Replay Transport Bar
         hud = QFrame()
         hud.setObjectName("HudBar")
-        hud.setFixedHeight(106)
+        hud.setFixedHeight(114)
         hl = QVBoxLayout(hud)
         hl.setContentsMargins(16, 8, 16, 8)
         hl.setSpacing(6)
@@ -604,12 +611,18 @@ class PitWallWindow(QMainWindow):
 
         self._cam_group = QButtonGroup(self)
         self._cam_group.setExclusive(True)
-        for label, mode in [("ORBIT", "orbit"), ("TOP", "top"), ("FOLLOW", "follow"), ("CHASE", "chase")]:
+        for label, mode in [
+            ("ORBIT", "orbit"),
+            ("TOP", "top"),
+            ("FOLLOW", "follow"),
+            ("CHASE", "chase"),
+            ("ONBOARD", "onboard"),
+        ]:
             cb = QPushButton(label)
             cb.setCheckable(True)
             if mode == "orbit":
                 cb.setChecked(True)
-            cb.clicked.connect(lambda _=False, m=mode: self.viewport3d.set_camera_mode(m))
+            cb.clicked.connect(lambda _=False, m=mode: self._set_camera_mode(m))
             self._cam_group.addButton(cb)
             tr.addWidget(cb)
 
@@ -628,6 +641,12 @@ class PitWallWindow(QMainWindow):
         self.btn_tags.setChecked(True)
         self.btn_tags.clicked.connect(lambda checked: self.viewport3d.set_show_labels(checked))
         tr.addWidget(self.btn_tags)
+
+        self.btn_audio = QPushButton("SOUND")
+        self.btn_audio.setCheckable(True)
+        self.btn_audio.setChecked(True)
+        self.btn_audio.clicked.connect(self._on_audio_toggled)
+        tr.addWidget(self.btn_audio)
 
         hl.addLayout(tr)
 
@@ -685,14 +704,87 @@ class PitWallWindow(QMainWindow):
         self.lbl_drs.setObjectName("DrsOff")
         hud_row.addWidget(self.lbl_drs)
 
+        # Live RPM & Power Unit badge
+        rpm_box = QVBoxLayout()
+        rpm_box.setSpacing(2)
+        self.lbl_hud_rpm = QLabel("00000 RPM")
+        self.lbl_hud_rpm.setStyleSheet("color: #CBD5E1; font-family: Menlo, monospace; font-size: 11px; font-weight: 700;")
+        self.lbl_hud_pu = QLabel("PU: —")
+        self.lbl_hud_pu.setStyleSheet("color: #64748B; font-family: Menlo, monospace; font-size: 9px; font-weight: 700;")
+        rpm_box.addWidget(self.lbl_hud_rpm)
+        rpm_box.addWidget(self.lbl_hud_pu)
+        hud_row.addLayout(rpm_box)
+
         hud_row.addStretch(1)
-        hint = QLabel("Drag 3D to Orbit  ·  Scroll to Zoom  ·  Click driver in Tower to Follow")
-        hint.setStyleSheet("color: #475569; font-size: 11px;")
-        hud_row.addWidget(hint)
+
+        # Real F1 Car Studio Render Thumbnail right inside the HUD
+        self.lbl_hud_car_img = QLabel()
+        self.lbl_hud_car_img.setFixedSize(190, 52)
+        self.lbl_hud_car_img.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        hud_row.addWidget(self.lbl_hud_car_img)
 
         hl.addLayout(hud_row)
         vbox.addWidget(hud)
         self.pages.addWidget(page)
+
+    def _build_onboard_overlay(self) -> None:
+        """Floating F1 TV-style Onboard Broadcast Card with real car image, headshot & RPM shift lights."""
+        self.onboard_card = QFrame(self.viewport3d)
+        self.onboard_card.setStyleSheet(
+            "QFrame { background-color: rgba(10, 12, 18, 220); border: 1px solid #262C3B; border-radius: 6px; }"
+            "QLabel { background: transparent; border: none; }"
+        )
+        self.onboard_card.setFixedSize(360, 148)
+        self.onboard_card.move(16, 16)
+        self.onboard_card.setVisible(False)
+
+        lay = QVBoxLayout(self.onboard_card)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(6)
+
+        # Top row: Driver headshot + Name/Team/PU + LIVE ONBOARD tag
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        self.lbl_ob_headshot = QLabel()
+        self.lbl_ob_headshot.setFixedSize(46, 46)
+        self.lbl_ob_headshot.setScaledContents(True)
+        top.addWidget(self.lbl_ob_headshot)
+
+        info_col = QVBoxLayout()
+        info_col.setSpacing(1)
+        self.lbl_ob_driver = QLabel("ONBOARD // —")
+        self.lbl_ob_driver.setStyleSheet("color: #FFFFFF; font-weight: 800; font-size: 13px;")
+        self.lbl_ob_team = QLabel("—")
+        self.lbl_ob_team.setStyleSheet("color: #94A3B8; font-family: Menlo, monospace; font-size: 10px;")
+        info_col.addWidget(self.lbl_ob_driver)
+        info_col.addWidget(self.lbl_ob_team)
+        top.addLayout(info_col, 1)
+
+        tag = QLabel("T-CAM")
+        tag.setStyleSheet(
+            "background-color: #E10600; color: #FFFFFF; padding: 2px 6px; border-radius: 2px; "
+            "font-family: Menlo, monospace; font-size: 9px; font-weight: 800;"
+        )
+        top.addWidget(tag, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addLayout(top)
+
+        # Real official F1 car image
+        self.lbl_ob_car = QLabel()
+        self.lbl_ob_car.setFixedHeight(56)
+        self.lbl_ob_car.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self.lbl_ob_car)
+
+        # 12 Live Steering-Wheel RPM Shift Light LEDs
+        led_row = QHBoxLayout()
+        led_row.setSpacing(4)
+        self._rpm_leds: list[QFrame] = []
+        for _ in range(12):
+            led = QFrame()
+            led.setFixedHeight(7)
+            led.setStyleSheet("background-color: #1E2433; border-radius: 3px;")
+            self._rpm_leds.append(led)
+            led_row.addWidget(led)
+        lay.addLayout(led_row)
 
     def _build_telemetry_page(self) -> None:
         page = QWidget()
@@ -926,6 +1018,7 @@ class PitWallWindow(QMainWindow):
         self._playing = False
         self.btn_play.setText("PLAY")
         self._timer.stop()
+        self.audio_engine.update(4500.0, 0.0, 1, "", False)
 
     def _toggle_play(self) -> None:
         if self._playing:
@@ -935,6 +1028,46 @@ class PitWallWindow(QMainWindow):
 
     def _set_speed(self, mult: float) -> None:
         self._speed_mult = mult
+
+    def _set_camera_mode(self, mode: str) -> None:
+        self._camera_mode = mode
+        self.viewport3d.set_camera_mode(mode)
+        self.onboard_card.setVisible(mode == "onboard" and self.replay is not None)
+        if mode == "onboard":
+            self.onboard_card.raise_()
+
+    def _on_audio_toggled(self, checked: bool) -> None:
+        self.audio_engine.set_enabled(checked)
+        self.btn_audio.setText("SOUND" if checked else "MUTED")
+
+    def _load_focused_media_async(self, drv: str, team: str, year: int, headshot_url: str) -> None:
+        cache_key = f"{year}:{drv}:{team}"
+        if cache_key == self._media_loaded_for:
+            return
+        self._media_loaded_for = cache_key
+
+        def _fetch() -> tuple[str, Path | None, Path | None]:
+            return cache_key, fetch_team_car_image(team, year), fetch_driver_headshot(drv, headshot_url)
+
+        def _apply(res: tuple[str, Path | None, Path | None]) -> None:
+            key, car_path, hs_path = res
+            if key != self._media_loaded_for:
+                return
+            if car_path and car_path.exists():
+                pm = QPixmap(str(car_path))
+                if not pm.isNull():
+                    self.lbl_hud_car_img.setPixmap(
+                        pm.scaled(190, 52, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    )
+                    self.lbl_ob_car.setPixmap(
+                        pm.scaled(310, 56, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    )
+            if hs_path and hs_path.exists():
+                pm_h = QPixmap(str(hs_path))
+                if not pm_h.isNull():
+                    self.lbl_ob_headshot.setPixmap(pm_h)
+
+        self._run_async(_fetch, _apply)
 
     def _on_scrub_start(self) -> None:
         self._scrubbing = True
@@ -983,14 +1116,19 @@ class PitWallWindow(QMainWindow):
         # Update HUD for focused car
         f_idx = min(self._focused_idx, len(rep.drivers) - 1)
         drv = rep.drivers[f_idx]
+        team = rep.driver_teams.get(drv, "")
+        pu_name = get_power_unit_for_team(team)
         col = rep.driver_colors.get(drv, "#FFFFFF")
         spd = int(round(float(frame[f_idx, 3])))
         thr = int(round(float(frame[f_idx, 4])))
         brk = int(round(float(frame[f_idx, 5])))
         gear = int(round(float(frame[f_idx, 6])))
         drs = bool(frame[f_idx, 7] >= 0.5)
+        rpm = float(frame[f_idx, 9]) if frame.shape[1] > 9 else 0.0
+        if rpm < 1000.0 and spd > 10:
+            rpm = 5500.0 + spd * 22.0
 
-        self.lbl_hud_driver.setText(f"{drv}  ·  {rep.driver_teams.get(drv, '')[:14]}")
+        self.lbl_hud_driver.setText(f"{drv}  ·  {team[:14]}")
         self.lbl_hud_driver.setStyleSheet(f"color: {col}; font-weight: 800; font-size: 13px;")
         self.lbl_hud_speed.setText(f"{spd:03d}")
         self.lbl_hud_gear.setText(str(gear) if gear > 0 else "N")
@@ -1000,6 +1138,30 @@ class PitWallWindow(QMainWindow):
         self.lbl_drs.setObjectName("DrsOn" if drs else "DrsOff")
         self.lbl_drs.style().unpolish(self.lbl_drs)
         self.lbl_drs.style().polish(self.lbl_drs)
+        self.lbl_hud_rpm.setText(f"{int(round(rpm)):05d} RPM")
+        self.lbl_hud_pu.setText(f"PU: {pu_name}")
+
+        # Real-time V6 Turbo Hybrid engine sound for focused car
+        self.audio_engine.update(rpm, float(thr), gear, team, self._playing and bool(active[f_idx]))
+
+        # Load real official car & driver photo when focused car changes
+        self._load_focused_media_async(drv, team, rep.year, rep.driver_headshots.get(drv, ""))
+
+        # Update Onboard T-Cam Overlay & 12 RPM shift-light LEDs
+        if self._camera_mode == "onboard":
+            if not self.onboard_card.isVisible():
+                self.onboard_card.setVisible(True)
+                self.onboard_card.raise_()
+            self.lbl_ob_driver.setText(f"{drv}  //  {spd} KM/H  ·  G{gear}")
+            self.lbl_ob_driver.setStyleSheet(f"color: {col}; font-weight: 800; font-size: 13px;")
+            self.lbl_ob_team.setText(f"{team.upper()}  ·  {pu_name}")
+            lit = int(max(0, min(12, (rpm - 7200.0) / 400.0)))
+            for i_led, led in enumerate(self._rpm_leds):
+                if i_led < lit:
+                    lcol = "#22C55E" if i_led < 4 else ("#E10600" if i_led < 8 else "#A855F7")
+                else:
+                    lcol = "#1E2433"
+                led.setStyleSheet(f"background-color: {lcol}; border-radius: 3px;")
 
         self.lbl_clock.setText(_format_race_clock(self._t_current - rep.t_start))
 
@@ -1115,6 +1277,7 @@ class PitWallWindow(QMainWindow):
 
     def closeEvent(self, event: Any) -> None:
         self._timer.stop()
+        self.audio_engine.stop()
         for w in list(self._workers):
             if w.isRunning():
                 w.quit()

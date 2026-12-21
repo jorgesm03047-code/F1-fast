@@ -45,8 +45,8 @@ class Circuit3DViewport(QWidget):
         self._show_labels: bool = True
         self._show_racing_line: bool = True
 
-        # Reusable 3D F1 car template (scaled cleanly to track width)
-        self._car_verts, self._car_faces, self._car_kinds = build_f1_car_template(scale=1.15)
+        # Reusable 3D F1 car template (proportional to wide 3D track so cars race side-by-side cleanly)
+        self._car_verts, self._car_faces, self._car_kinds = build_f1_car_template(scale=0.95)
         self._n_verts_car = len(self._car_verts)
         self._n_faces_car = len(self._car_faces)
 
@@ -80,6 +80,8 @@ class Circuit3DViewport(QWidget):
             self.view.setCameraPosition(distance=52, elevation=32)
         elif mode == "chase":
             self.view.setCameraPosition(distance=30, elevation=18)
+        elif mode == "onboard":
+            self.view.setCameraPosition(distance=16, elevation=7)
         self.view.update()
 
     def set_focused_driver(self, driver_idx: int) -> None:
@@ -110,7 +112,7 @@ class Circuit3DViewport(QWidget):
             tangents, normals, curvature = compute_track_frame(track)
 
             # 1. Outer grass / run-off apron skirt so circuit shape pops unmistakably
-            sk_v, sk_f = build_ribbon(track, normals, -7.8, 7.8, z_offset=-0.12)
+            sk_v, sk_f = build_ribbon(track, normals, -10.5, 10.5, z_offset=-0.12)
             skirt = gl.GLMeshItem(
                 vertexes=sk_v,
                 faces=sk_f,
@@ -120,8 +122,8 @@ class Circuit3DViewport(QWidget):
             )
             self.view.addItem(skirt)
 
-            # 2. Raised 3D high-contrast motorsport asphalt surface
-            asp_v, asp_f = build_ribbon(track, normals, -3.4, 3.4, z_offset=0.06)
+            # 2. Raised 3D wide high-contrast motorsport asphalt surface (fits 3-4 cars side-by-side)
+            asp_v, asp_f = build_ribbon(track, normals, -5.4, 5.4, z_offset=0.06)
             asphalt = gl.GLMeshItem(
                 vertexes=asp_v,
                 faces=asp_f,
@@ -132,13 +134,13 @@ class Circuit3DViewport(QWidget):
             self.view.addItem(asphalt)
 
             # 3. Crisp bright white track limits lines on both sides
-            left_edge = track + normals * 3.4 + np.array([0, 0, 0.18], dtype=np.float32)
-            right_edge = track - normals * 3.4 + np.array([0, 0, 0.18], dtype=np.float32)
+            left_edge = track + normals * 5.4 + np.array([0, 0, 0.18], dtype=np.float32)
+            right_edge = track - normals * 5.4 + np.array([0, 0, 0.18], dtype=np.float32)
             self.view.addItem(gl.GLLinePlotItem(pos=left_edge, color=(0.95, 0.97, 1.0, 0.92), width=2.0, antialias=True))
             self.view.addItem(gl.GLLinePlotItem(pos=right_edge, color=(0.95, 0.97, 1.0, 0.92), width=2.0, antialias=True))
 
             # 4. Alternating Red & White 3D Kerbs (pianos) on high-curvature corners
-            kv, kf, kc = build_kerbs_mesh(track, normals, curvature, half_width=3.4, kerb_width=1.05)
+            kv, kf, kc = build_kerbs_mesh(track, normals, curvature, half_width=5.4, kerb_width=1.2)
             if len(kf) > 0:
                 kerbs = gl.GLMeshItem(
                     vertexes=kv,
@@ -161,7 +163,7 @@ class Circuit3DViewport(QWidget):
             self.view.addItem(self._racing_line_item)
 
             # 6. 3D Start/Finish Gantry Arch & Scarlet Grid Line
-            gv, gf, gc = build_start_gantry_mesh(track[0], tangents[0], normals[0], half_width=3.8, height=5.8)
+            gv, gf, gc = build_start_gantry_mesh(track[0], tangents[0], normals[0], half_width=6.2, height=6.8)
             gantry = gl.GLMeshItem(vertexes=gv, faces=gf, faceColors=gc, smooth=False, drawEdges=False)
             self.view.addItem(gantry)
 
@@ -324,4 +326,18 @@ class Circuit3DViewport(QWidget):
                 self.view.opts["azimuth"] = cur_az + diff * 0.14
                 self.view.opts["elevation"] = 18.0
                 self.view.opts["distance"] = 30.0
+                self.view.update()
+            elif self._camera_mode == "onboard":
+                # True T-Cam Onboard POV: look forward over the nosecone down the 3D circuit!
+                look_ahead = 13.5
+                fx = float(xs[idx]) + float(np.cos(yaws[idx])) * look_ahead
+                fy = float(ys[idx]) + float(np.sin(yaws[idx])) * look_ahead
+                fz = float(zs[idx]) + 1.25
+                self.view.opts["center"] = QVector3D(fx, fy, fz)
+                target_az = float(np.rad2deg(yaws[idx])) + 180.0
+                cur_az = float(self.view.opts.get("azimuth", target_az))
+                diff = ((target_az - cur_az + 180.0) % 360.0) - 180.0
+                self.view.opts["azimuth"] = cur_az + diff * 0.22
+                self.view.opts["elevation"] = 7.5
+                self.view.opts["distance"] = 15.0
                 self.view.update()
