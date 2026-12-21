@@ -16,6 +16,9 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -44,9 +47,12 @@ from app.backend import (
     get_driver_list,
     get_lap_telemetry,
     get_season_schedule,
+    has_valid_f1_auth,
     init_cache,
     is_telemetry_loaded,
     load_session_fast,
+    sign_in_f1,
+    sign_out_f1,
 )
 from app.widgets import (
     PositionChartWidget,
@@ -212,6 +218,47 @@ class KpiCard(QFrame):
         self.lbl_sub.setText(sub)
 
 
+class F1LoginDialog(QDialog):
+    """Native dialog to authenticate with a Formula 1 account (required by FastF1 v3.10+)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Iniciar sesión en Formula 1")
+        self.setMinimumWidth(400)
+
+        lay = QVBoxLayout(self)
+        info = QLabel(
+            "FastF1 v3.10+ requiere una cuenta gratuita de Formula 1 para descargar "
+            "telemetría y tiempos oficiales de livetiming.formula1.com.\n"
+            "El token se guarda localmente: solo necesitas iniciar sesión una vez."
+        )
+        info.setWordWrap(True)
+        info.setStyleSheet("color: #94A3B8; margin-bottom: 8px;")
+        lay.addWidget(info)
+
+        form = QFormLayout()
+        self.inp_email = QLineEdit()
+        self.inp_email.setPlaceholderText("tu-correo@ejemplo.com")
+        self.inp_pass = QLineEdit()
+        self.inp_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        self.inp_pass.setPlaceholderText("Contraseña de tu cuenta F1")
+        form.addRow("Email F1:", self.inp_email)
+        form.addRow("Contraseña:", self.inp_pass)
+        lay.addLayout(form)
+
+        btns = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        btns.button(QDialogButtonBox.StandardButton.Ok).setText("Iniciar sesión")
+        btns.button(QDialogButtonBox.StandardButton.Cancel).setText("Cancelar")
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        lay.addWidget(btns)
+
+    def credentials(self) -> tuple[str, str]:
+        return self.inp_email.text().strip(), self.inp_pass.text()
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -284,6 +331,11 @@ class MainWindow(QMainWindow):
             btn = QPushButton(label)
             btn.clicked.connect(lambda _=False, p=preset: self._load_session_async(*p))
             tb.addWidget(btn)
+
+        self.btn_auth = QPushButton()
+        self.btn_auth.clicked.connect(self._on_auth_clicked)
+        tb.addWidget(self.btn_auth)
+        self._update_auth_button()
 
         root.addWidget(top_bar)
 
@@ -517,10 +569,61 @@ class MainWindow(QMainWindow):
         if year and ev and sess:
             self._load_session_async(int(year), str(ev), str(sess))
 
+    def _update_auth_button(self) -> None:
+        if has_valid_f1_auth():
+            self.btn_auth.setText("🔓 F1 Conectado")
+            self.btn_auth.setStyleSheet("border-color: #22C55E; color: #86EFAC;")
+        else:
+            self.btn_auth.setText("🔑 Login F1")
+            self.btn_auth.setStyleSheet("border-color: #F59E0B; color: #FDE68A;")
+
+    def _on_auth_clicked(self) -> None:
+        if has_valid_f1_auth():
+            reply = QMessageBox.question(
+                self,
+                "Cuenta Formula 1",
+                "Ya tienes una sesión de Formula 1 activa. ¿Quieres cerrar sesión?",
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                sign_out_f1()
+                self._update_auth_button()
+                self.lbl_status.setText("Sesión de Formula 1 cerrada.")
+            return
+        self._prompt_login_and_then(None)
+
+    def _prompt_login_and_then(self, pending_session: tuple[int, str, str] | None) -> None:
+        dlg = F1LoginDialog(self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        email, password = dlg.credentials()
+        if not email or not password:
+            QMessageBox.warning(self, "Credenciales incompletas", "Ingresa tu email y contraseña de Formula 1.")
+            return
+
+        self._set_busy(True, "Iniciando sesión en Formula 1...")
+
+        def _after_login(_: Any) -> None:
+            self._update_auth_button()
+            self._set_busy(False, "✅ Sesión de Formula 1 iniciada correctamente.")
+            if pending_session is not None:
+                self._load_session_async(*pending_session)
+
+        self._run_async(sign_in_f1, _after_login, email, password)
+
     def _load_session_async(self, year: int, event_name: str, session_name: str) -> None:
+        if not has_valid_f1_auth():
+            self._prompt_login_and_then((year, event_name, session_name))
+            return
         self.session_key = (year, event_name, session_name)
         self._set_busy(True, f"Cargando {event_name} {year} ({session_name})...")
         self._run_async(load_session_fast, self._on_session_fast_loaded, year, event_name, session_name)
+
+    def closeEvent(self, event: Any) -> None:
+        for w in list(self._workers):
+            if w.isRunning():
+                w.quit()
+                w.wait(500)
+        super().closeEvent(event)
 
     def _on_session_fast_loaded(self, session: Any) -> None:
         self.session = session

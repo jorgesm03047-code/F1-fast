@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,7 @@ import pandas as pd
 
 import fastf1
 import fastf1.plotting
+from fastf1.internals.f1account import clear_token, get_token, token_manager
 
 
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".fastf1_cache"
@@ -43,8 +45,39 @@ _telemetry_loaded: set[tuple[int, str, str]] = set()
 def init_cache() -> Path:
     """Enable local FastF1 disk cache."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    fastf1.Cache.enable_cache(str(CACHE_DIR))
+    if hasattr(fastf1.Cache, "configure"):
+        fastf1.Cache.configure(cache_dir=str(CACHE_DIR))
+    else:
+        fastf1.Cache.enable_cache(str(CACHE_DIR))
     return CACHE_DIR
+
+
+def has_valid_f1_auth() -> bool:
+    """Return True if a valid stored F1 token or env credentials exist."""
+    try:
+        tok = token_manager.get_stored()
+        if tok is not None and tok.is_valid():
+            return True
+    except Exception:
+        pass
+    return bool(os.environ.get("F1_USERNAME") and os.environ.get("F1_PASSWORD"))
+
+
+def sign_in_f1(email: str, password: str) -> None:
+    """Authenticate with Formula 1 account and persist the token via FastF1."""
+    os.environ["F1_USERNAME"] = email.strip()
+    os.environ["F1_PASSWORD"] = password
+    try:
+        get_token(force_renew=True)
+    finally:
+        os.environ.pop("F1_PASSWORD", None)
+
+
+def sign_out_f1() -> None:
+    """Clear stored F1 authentication token."""
+    os.environ.pop("F1_USERNAME", None)
+    os.environ.pop("F1_PASSWORD", None)
+    clear_token()
 
 
 def get_season_schedule(year: int) -> pd.DataFrame:
