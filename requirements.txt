@@ -1,5 +1,5 @@
-fastf1>=3.8.0
-streamlit>=1.40.0
-plotly>=5.24.0
+fastf1>=3.10.0
+PySide6>=6.8.0
+pyqtgraph>=0.13.7
 pandas>=2.2.2
 numpy>=2.0.0

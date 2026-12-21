@@ -1,16 +1,21 @@
-# 🏎️ F1 Pit Wall Studio
+# 🏎️ F1 Pit Wall Studio (Native Desktop)
 
-Aplicación gráfica interactiva en Python (**Streamlit + Plotly**) impulsada por [FastF1](https://github.com/theOehrly/Fast-F1) para análisis real de Fórmula 1.
+Aplicación gráfica **100% local de escritorio** en Python (**PySide6 + PyQtGraph**) sin navegador, impulsada por [FastF1](https://github.com/theOehrly/Fast-F1).
 
-## Funcionalidades
+## Por qué esta arquitectura
+- **Ventana nativa (Qt6)** sin navegador ni recargas web.
+- **Carga en dos fases en hilos de fondo (`QThread`):** muestra resultados, estrategia, posiciones y clima en pocos segundos sin congelar la interfaz, mientras descarga telemetría en segundo plano.
+- **Gráficas interactivas a 60 FPS (`PyQtGraph`):** zoom y paneo instantáneo sincronizado entre canales de telemetría.
+- **Caché local automático** en `.fastf1_cache/`.
 
-- **🏁 Resultados y Carrera:** tabla oficial de clasificación, brechas a la vuelta más rápida y evolución de posiciones vuelta a vuelta.
-- **📈 Telemetría Head-to-Head:** comparación de 2 pilotos con 5 canales sincronizados (Delta de tiempo, Velocidad con curvas del circuito, Acelerador/Freno, Marcha y RPM).
-- **🗺️ Mapa del Circuito:** trazado real rotado coloreado por velocidad/marcha/acelerador y mapa de dominancia por mini-sectores entre 2 pilotos.
-- **🛞 Estrategia y Ritmo:** diagrama de stints con colores oficiales Pirelli, distribución de ritmo limpio y evolución vuelta a vuelta.
-- **🌦️ Clima y Dirección de Carrera:** temperatura de pista/ambiente, lluvia, humedad, viento y registro filtrable de *Race Control*.
+## Módulos reales incluidos
+1. **🏁 Resultados y Carrera:** tabla oficial + evolución de posiciones vuelta a vuelta.
+2. **📈 Telemetría Head-to-Head:** 4 canales sincronizados (Delta de tiempo, Velocidad con curvas, Acelerador/Freno y Marcha).
+3. **🗺️ Mapa del Circuito:** trazado real rotado con dominancia por mini-sectores (2 pilotos) o mapa de velocidad/marcha/acelerador (1 piloto).
+4. **🛞 Estrategia de Neumáticos:** línea de stints con colores oficiales Pirelli.
+5. **🌦️ Clima y Dirección de Carrera:** temperaturas de pista/ambiente, lluvia, humedad, viento y log filtrable de *Race Control*.
 
-## Instalación y uso
+## Instalación y ejecución
 
 ```bash
 python3 -m venv .venv
@@ -18,5 +23,3 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ./run_app.sh
 ```
-
-La app se abrirá en `http://localhost:8501`.
