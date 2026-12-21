@@ -116,12 +116,15 @@ def load_session_fast(year: int, event_name: str, session_name: str) -> fastf1.c
 
 
 def ensure_telemetry_loaded(year: int, event_name: str, session_name: str) -> fastf1.core.Session:
-    """Stage 2: load full telemetry & positional data into an already-loaded session."""
+    """Load full session (laps, telemetry, weather, messages) in a single pass."""
     key = (year, event_name, session_name)
-    session = load_session_fast(year, event_name, session_name)
-    if key not in _telemetry_loaded:
-        session.load(laps=True, telemetry=True, weather=False, messages=False)
-        _telemetry_loaded.add(key)
+    if key in _session_cache and key in _telemetry_loaded:
+        return _session_cache[key]
+    init_cache()
+    session = _session_cache.get(key) or fastf1.get_session(year, event_name, session_name)
+    session.load(laps=True, telemetry=True, weather=True, messages=True)
+    _session_cache[key] = session
+    _telemetry_loaded.add(key)
     return session
 
 

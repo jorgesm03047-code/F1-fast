@@ -1,21 +1,15 @@
-# 🏎️ F1 Pit Wall Studio (Native Desktop)
+# PITWALL // F1 3D Race Replay & Telemetry Workstation
 
-Aplicación gráfica **100% local de escritorio** en Python (**PySide6 + PyQtGraph**) sin navegador, impulsada por [FastF1](https://github.com/theOehrly/Fast-F1).
+Estación de telemetría y **replay 3D en tiempo real** de Fórmula 1 en Python nativo (**PySide6 + OpenGL + PyQtGraph**), sin navegador, impulsada por [FastF1](https://github.com/theOehrly/Fast-F1).
 
-## Por qué esta arquitectura
-- **Ventana nativa (Qt6)** sin navegador ni recargas web.
-- **Carga en dos fases en hilos de fondo (`QThread`):** muestra resultados, estrategia, posiciones y clima en pocos segundos sin congelar la interfaz, mientras descarga telemetría en segundo plano.
-- **Gráficas interactivas a 60 FPS (`PyQtGraph`):** zoom y paneo instantáneo sincronizado entre canales de telemetría.
-- **Caché local automático** en `.fastf1_cache/`.
+## Funcionalidades principales
+- **3D REPLAY (OpenGL en tiempo real a 60 FPS):** circuito 3D con elevación real (`X, Y, Z`), malla de asfalto, bordes luminosos, línea de meta y los 20 monoplazas moviéndose con sus colores oficiales y estela de velocidad.
+- **3 modos de cámara:** `ORBIT` (3D libre), `TOP` (aérea) y `FOLLOW` (sigue en 3D al piloto que elijas).
+- **Live Timing Tower & Telemetry HUD:** torre de tiempos en vivo (posición, piloto, compuesto Pirelli, velocidad y vuelta) + HUD en tiempo real (velocímetro, marcha, barras de acelerador/freno y DRS) sincronizado con controles `PLAY/PAUSE` (`Space`), scrubber y velocidades `1x`–`50x`.
+- **TELEMETRY:** comparación instantánea Head-to-Head precargada (Delta, Velocidad con curvas, Acelerador/Freno y Marchas).
+- **STRATEGY & RACE CONTROL:** stints de neumáticos Pirelli, evolución de posiciones, clima y log filtrable de Dirección de Carrera.
 
-## Módulos reales incluidos
-1. **🏁 Resultados y Carrera:** tabla oficial + evolución de posiciones vuelta a vuelta.
-2. **📈 Telemetría Head-to-Head:** 4 canales sincronizados (Delta de tiempo, Velocidad con curvas, Acelerador/Freno y Marcha).
-3. **🗺️ Mapa del Circuito:** trazado real rotado con dominancia por mini-sectores (2 pilotos) o mapa de velocidad/marcha/acelerador (1 piloto).
-4. **🛞 Estrategia de Neumáticos:** línea de stints con colores oficiales Pirelli.
-5. **🌦️ Clima y Dirección de Carrera:** temperaturas de pista/ambiente, lluvia, humedad, viento y log filtrable de *Race Control*.
-
-## Instalación y ejecución
+## Uso
 
 ```bash
 python3 -m venv .venv
