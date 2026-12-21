@@ -81,7 +81,7 @@ class Circuit3DViewport(QWidget):
         elif mode == "chase":
             self.view.setCameraPosition(distance=30, elevation=18)
         elif mode == "onboard":
-            self.view.setCameraPosition(distance=16, elevation=7)
+            self.view.setCameraPosition(distance=4.2, elevation=10.5)
         self.view.update()
 
     def set_focused_driver(self, driver_idx: int) -> None:
@@ -101,11 +101,16 @@ class Circuit3DViewport(QWidget):
 
     def load_replay(self, replay: ReplayData) -> None:
         """Build detailed 3D circuit geometry + batched 3D F1 car fleet + floating labels."""
+        # Safely detach dynamic pointers before clearing OpenGL scene (prevents SIGSEGV on race switch)
+        self._cars_mesh = None
+        self._racing_line_item = None
+        self._trail_item = None
+        self._car_labels.clear()
+        self._trail_buf.clear()
+        self._replay = None
         self.view.clear()
         self._add_base_grid()
         self._replay = replay
-        self._trail_buf.clear()
-        self._car_labels.clear()
 
         track = replay.track_xyz
         if len(track) >= 4:
@@ -210,6 +215,7 @@ class Circuit3DViewport(QWidget):
         carbon_col = np.array([0.08, 0.09, 0.12, 1.0], dtype=np.float32)
         tyre_col = np.array([0.05, 0.05, 0.06, 1.0], dtype=np.float32)
         helmet_col = np.array([0.96, 0.96, 0.98, 1.0], dtype=np.float32)
+        tcam_col = np.array([0.98, 0.85, 0.10, 1.0], dtype=np.float32)
 
         for i in range(n_drv):
             faces_list.append(self._car_faces + i * self._n_verts_car)
@@ -219,6 +225,7 @@ class Circuit3DViewport(QWidget):
             fc[self._car_kinds == 1] = carbon_col
             fc[self._car_kinds == 2] = tyre_col
             fc[self._car_kinds == 3] = helmet_col
+            fc[self._car_kinds == 4] = tcam_col
             colors_list.append(fc)
 
         self._batched_faces = np.vstack(faces_list) if faces_list else np.zeros((0, 3), dtype=np.int32)
@@ -328,16 +335,17 @@ class Circuit3DViewport(QWidget):
                 self.view.opts["distance"] = 30.0
                 self.view.update()
             elif self._camera_mode == "onboard":
-                # True T-Cam Onboard POV: look forward over the nosecone down the 3D circuit!
-                look_ahead = 13.5
+                # Authentic F1 TV T-Cam POV: mounted right on the T-Cam above the helmet,
+                # looking directly over the Halo, nosecone, and front tyres down the track!
+                look_ahead = 2.6
                 fx = float(xs[idx]) + float(np.cos(yaws[idx])) * look_ahead
                 fy = float(ys[idx]) + float(np.sin(yaws[idx])) * look_ahead
-                fz = float(zs[idx]) + 1.25
+                fz = float(zs[idx]) + 0.95
                 self.view.opts["center"] = QVector3D(fx, fy, fz)
                 target_az = float(np.rad2deg(yaws[idx])) + 180.0
                 cur_az = float(self.view.opts.get("azimuth", target_az))
                 diff = ((target_az - cur_az + 180.0) % 360.0) - 180.0
-                self.view.opts["azimuth"] = cur_az + diff * 0.22
-                self.view.opts["elevation"] = 7.5
-                self.view.opts["distance"] = 15.0
+                self.view.opts["azimuth"] = cur_az + diff * 0.28
+                self.view.opts["elevation"] = 10.5
+                self.view.opts["distance"] = 4.2
                 self.view.update()

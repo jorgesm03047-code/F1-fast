@@ -379,6 +379,7 @@ class PitWallWindow(QMainWindow):
         self._camera_mode = "orbit"
         self._media_loaded_for: str = ""
         self._pixmap_cache: dict[str, QPixmap] = {}
+        self._load_seq: int = 0
         self.audio_engine = F1AudioEngine()
 
         self._timer = QTimer(self)
@@ -728,63 +729,90 @@ class PitWallWindow(QMainWindow):
         self.pages.addWidget(page)
 
     def _build_onboard_overlay(self) -> None:
-        """Floating F1 TV-style Onboard Broadcast Card with real car image, headshot & RPM shift lights."""
+        """F1 TV-style Onboard Broadcast Halo Telemetry Overlay (bottom-center of 3D viewport)."""
         self.onboard_card = QFrame(self.viewport3d)
         self.onboard_card.setStyleSheet(
-            "QFrame { background-color: rgba(10, 12, 18, 220); border: 1px solid #262C3B; border-radius: 6px; }"
+            "QFrame#OnboardHalo { background-color: rgba(8, 10, 15, 225); "
+            "border: 1px solid #2A3142; border-top: 3px solid #E10600; border-radius: 12px; }"
             "QLabel { background: transparent; border: none; }"
         )
-        self.onboard_card.setFixedSize(360, 148)
-        self.onboard_card.move(16, 16)
+        self.onboard_card.setObjectName("OnboardHalo")
+        self.onboard_card.setFixedSize(560, 128)
+        self.onboard_card.move(24, 20)
         self.onboard_card.setVisible(False)
 
         lay = QVBoxLayout(self.onboard_card)
-        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setContentsMargins(14, 10, 14, 10)
         lay.setSpacing(6)
 
-        # Top row: Driver headshot + Name/Team/PU + LIVE ONBOARD tag
-        top = QHBoxLayout()
-        top.setSpacing(10)
-        self.lbl_ob_headshot = QLabel()
-        self.lbl_ob_headshot.setFixedSize(46, 46)
-        self.lbl_ob_headshot.setScaledContents(True)
-        top.addWidget(self.lbl_ob_headshot)
-
-        info_col = QVBoxLayout()
-        info_col.setSpacing(1)
-        self.lbl_ob_driver = QLabel("ONBOARD // —")
-        self.lbl_ob_driver.setStyleSheet("color: #FFFFFF; font-weight: 800; font-size: 13px;")
-        self.lbl_ob_team = QLabel("—")
-        self.lbl_ob_team.setStyleSheet("color: #94A3B8; font-family: Menlo, monospace; font-size: 10px;")
-        info_col.addWidget(self.lbl_ob_driver)
-        info_col.addWidget(self.lbl_ob_team)
-        top.addLayout(info_col, 1)
-
-        tag = QLabel("T-CAM")
-        tag.setStyleSheet(
-            "background-color: #E10600; color: #FFFFFF; padding: 2px 6px; border-radius: 2px; "
-            "font-family: Menlo, monospace; font-size: 9px; font-weight: 800;"
-        )
-        top.addWidget(tag, 0, Qt.AlignmentFlag.AlignTop)
-        lay.addLayout(top)
-
-        # Real official F1 car image
-        self.lbl_ob_car = QLabel()
-        self.lbl_ob_car.setFixedHeight(56)
-        self.lbl_ob_car.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(self.lbl_ob_car)
-
-        # 12 Live Steering-Wheel RPM Shift Light LEDs
+        # Row 1: 15 Live F1 TV Steering-Wheel RPM Shift Light LEDs
         led_row = QHBoxLayout()
         led_row.setSpacing(4)
         self._rpm_leds: list[QFrame] = []
-        for _ in range(12):
+        for _ in range(15):
             led = QFrame()
-            led.setFixedHeight(7)
-            led.setStyleSheet("background-color: #1E2433; border-radius: 3px;")
+            led.setFixedHeight(6)
+            led.setStyleSheet("background-color: #1B202D; border-radius: 3px;")
             self._rpm_leds.append(led)
             led_row.addWidget(led)
         lay.addLayout(led_row)
+
+        # Row 2: F1 TV Broadcast Telemetry Cluster (Driver Headshot | Speed & Gear | Throttle/Brake | Real Car)
+        mid = QHBoxLayout()
+        mid.setSpacing(12)
+
+        self.lbl_ob_headshot = QLabel()
+        self.lbl_ob_headshot.setFixedSize(54, 54)
+        self.lbl_ob_headshot.setScaledContents(True)
+        mid.addWidget(self.lbl_ob_headshot)
+
+        drv_col = QVBoxLayout()
+        drv_col.setSpacing(2)
+        self.lbl_ob_driver = QLabel("VER // P1")
+        self.lbl_ob_driver.setStyleSheet("color: #FFFFFF; font-weight: 800; font-size: 14px; letter-spacing: 0.6px;")
+        self.lbl_ob_team = QLabel("RED BULL RACING · HONDA RBPT")
+        self.lbl_ob_team.setStyleSheet("color: #94A3B8; font-family: Menlo, monospace; font-size: 9px; font-weight: 700;")
+        self.lbl_ob_rpm = QLabel("11,450 RPM  ·  DRS OFF")
+        self.lbl_ob_rpm.setStyleSheet("color: #E2E8F0; font-family: Menlo, monospace; font-size: 10px;")
+        drv_col.addWidget(self.lbl_ob_driver)
+        drv_col.addWidget(self.lbl_ob_team)
+        drv_col.addWidget(self.lbl_ob_rpm)
+        mid.addLayout(drv_col, 1)
+
+        # Center Big Broadcast Speed + Gear
+        self.lbl_ob_speed = QLabel("312")
+        self.lbl_ob_speed.setStyleSheet("color: #FFFFFF; font-family: Menlo, monospace; font-size: 28px; font-weight: 800;")
+        mid.addWidget(self.lbl_ob_speed)
+
+        self.lbl_ob_gear = QLabel("8")
+        self.lbl_ob_gear.setStyleSheet(
+            "background-color: #E10600; color: #FFFFFF; font-family: Menlo, monospace; "
+            "font-size: 20px; font-weight: 900; padding: 4px 10px; border-radius: 4px;"
+        )
+        mid.addWidget(self.lbl_ob_gear)
+
+        # Real official F1 car studio PNG
+        self.lbl_ob_car = QLabel()
+        self.lbl_ob_car.setFixedSize(165, 52)
+        self.lbl_ob_car.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        mid.addWidget(self.lbl_ob_car)
+
+        lay.addLayout(mid)
+
+        # Row 3: Dual Throttle (green) & Brake (red) broadcast bars
+        bars = QHBoxLayout()
+        bars.setSpacing(8)
+        self.ob_bar_thr = QProgressBar()
+        self.ob_bar_thr.setObjectName("PedalThrottle")
+        self.ob_bar_thr.setRange(0, 100)
+        self.ob_bar_thr.setTextVisible(False)
+        self.ob_bar_brk = QProgressBar()
+        self.ob_bar_brk.setObjectName("PedalBrake")
+        self.ob_bar_brk.setRange(0, 100)
+        self.ob_bar_brk.setTextVisible(False)
+        bars.addWidget(self.ob_bar_thr, 1)
+        bars.addWidget(self.ob_bar_brk, 1)
+        lay.addLayout(bars)
 
     def _build_telemetry_page(self) -> None:
         page = QWidget()
@@ -967,21 +995,27 @@ class PitWallWindow(QMainWindow):
             return
 
         self._pause()
+        self.audio_engine.stop()
+        self._load_seq += 1
+        req_seq = self._load_seq
         self._set_busy(True, f"Loading & building 3D telemetry tensor for {event_name} {year} ({session_name})...")
 
-        def _worker_load() -> tuple[Any, ReplayData]:
+        def _worker_load() -> tuple[int, Any, ReplayData]:
             sess = ensure_telemetry_loaded(year, event_name, session_name)
             rep = build_replay_data(sess, year, session_name, sample_hz=4.0)
-            return sess, rep
+            return req_seq, sess, rep
 
         self._run_async(_worker_load, self._on_replay_ready)
 
-    def _on_replay_ready(self, payload: tuple[Any, ReplayData]) -> None:
-        session, replay = payload
+    def _on_replay_ready(self, payload: tuple[int, Any, ReplayData]) -> None:
+        req_seq, session, replay = payload
+        if req_seq != self._load_seq:
+            return
         self.session = session
         self.replay = replay
         self._t_current = replay.t_start
         self._focused_idx = 0
+        self._media_loaded_for = ""
 
         self.lbl_session_tag.setText(f"{replay.event_name.upper()} {replay.year} // {replay.session_name.upper()}")
         self.setWindowTitle(f"PITWALL // {replay.event_name} {replay.year} ({replay.session_name})")
@@ -1060,7 +1094,7 @@ class PitWallWindow(QMainWindow):
                         pm.scaled(190, 52, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
                     )
                     self.lbl_ob_car.setPixmap(
-                        pm.scaled(310, 56, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                        pm.scaled(165, 52, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
                     )
             if hs_path and hs_path.exists():
                 pm_h = QPixmap(str(hs_path))
@@ -1147,20 +1181,32 @@ class PitWallWindow(QMainWindow):
         # Load real official car & driver photo when focused car changes
         self._load_focused_media_async(drv, team, rep.year, rep.driver_headshots.get(drv, ""))
 
-        # Update Onboard T-Cam Overlay & 12 RPM shift-light LEDs
+        # Update F1 TV Onboard Broadcast Halo Overlay & 15 RPM shift-light LEDs
         if self._camera_mode == "onboard":
             if not self.onboard_card.isVisible():
                 self.onboard_card.setVisible(True)
                 self.onboard_card.raise_()
-            self.lbl_ob_driver.setText(f"{drv}  //  {spd} KM/H  ·  G{gear}")
-            self.lbl_ob_driver.setStyleSheet(f"color: {col}; font-weight: 800; font-size: 13px;")
+            # Keep centered horizontally near bottom of 3D viewport like F1 TV!
+            cx = max(12, (self.viewport3d.width() - self.onboard_card.width()) // 2)
+            cy = max(12, self.viewport3d.height() - self.onboard_card.height() - 16)
+            self.onboard_card.move(cx, cy)
+
+            pos_now = int(rep.positions[idx, f_idx]) if rep.positions.size else (f_idx + 1)
+            self.lbl_ob_driver.setText(f"P{pos_now}  {drv}  //  ONBOARD T-CAM")
+            self.lbl_ob_driver.setStyleSheet(f"color: {col}; font-weight: 800; font-size: 14px;")
             self.lbl_ob_team.setText(f"{team.upper()}  ·  {pu_name}")
-            lit = int(max(0, min(12, (rpm - 7200.0) / 400.0)))
+            self.lbl_ob_rpm.setText(f"{int(round(rpm)):,} RPM  ·  {'DRS ACTIVE' if drs else 'DRS OFF'}")
+            self.lbl_ob_speed.setText(f"{spd:03d}")
+            self.lbl_ob_gear.setText(str(gear) if gear > 0 else "N")
+            self.ob_bar_thr.setValue(max(0, min(100, thr)))
+            self.ob_bar_brk.setValue(max(0, min(100, brk)))
+
+            lit = int(max(0, min(15, (rpm - 6800.0) / 340.0)))
             for i_led, led in enumerate(self._rpm_leds):
                 if i_led < lit:
-                    lcol = "#22C55E" if i_led < 4 else ("#E10600" if i_led < 8 else "#A855F7")
+                    lcol = "#22C55E" if i_led < 5 else ("#E10600" if i_led < 10 else "#A855F7")
                 else:
-                    lcol = "#1E2433"
+                    lcol = "#1B202D"
                 led.setStyleSheet(f"background-color: {lcol}; border-radius: 3px;")
 
         self.lbl_clock.setText(_format_race_clock(self._t_current - rep.t_start))
