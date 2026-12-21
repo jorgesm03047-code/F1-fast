@@ -173,10 +173,12 @@ def build_replay_data(
                 z_val = 1.8
             corners_3d.append((float(x_val), float(y_val), z_val, f"T{int(num)}{str(let)}"))
 
-    # 2. Determine global replay timeline [t_start, t_end]
+    # 2. Determine global replay timeline [t_start, t_end] anchored to SessionTime (seconds)
+    # Start right at lights-out / Lap 1 start (skipping dead pre-race grid wait)
     laps_df = session.laps
     if laps_df is not None and not laps_df.empty and "LapStartTime" in laps_df.columns:
-        valid_starts = laps_df["LapStartTime"].dropna()
+        lap1 = laps_df[laps_df["LapNumber"] == 1]["LapStartTime"].dropna()
+        valid_starts = lap1 if not lap1.empty else laps_df["LapStartTime"].dropna()
         valid_ends = laps_df["Time"].dropna()
         t_start = float(valid_starts.min().total_seconds()) if not valid_starts.empty else 0.0
         t_end = float(valid_ends.max().total_seconds()) if not valid_ends.empty else t_start + 3600.0
@@ -186,9 +188,9 @@ def build_replay_data(
     if t_end <= t_start:
         t_end = t_start + 300.0
 
-    # Cap total frames for super-fast memory footprint (~4 Hz = ~20k frames for a 90-min race)
+    # High-resolution 6 Hz master timeline for frame-accurate sync between map, data, and sound
     duration = t_end - t_start
-    n_frames = int(np.clip(duration * sample_hz, 120, 28000))
+    n_frames = int(np.clip(duration * max(sample_hz, 6.0), 180, 36000))
     times = np.linspace(t_start, t_end, n_frames, dtype=np.float64)
 
     n_drv = len(drivers)
@@ -219,12 +221,13 @@ def build_replay_data(
             if not dl.empty and "DriverNumber" in dl.columns:
                 drv_num = str(dl["DriverNumber"].iloc[0])
 
-        # Position data (X, Y, Z)
+        # Position data (X, Y, Z) — prefer SessionTime so pos_data & car_data share exact clock
         p_df = pos_dict.get(drv_num) if drv_num else None
-        if p_df is not None and not p_df.empty and "Time" in p_df.columns:
-            p_clean = p_df.dropna(subset=["Time", "X", "Y"])
+        p_tcol = "SessionTime" if (p_df is not None and "SessionTime" in p_df.columns) else "Time"
+        if p_df is not None and not p_df.empty and p_tcol in p_df.columns:
+            p_clean = p_df.dropna(subset=[p_tcol, "X", "Y"])
             if len(p_clean) >= 2:
-                pt = p_clean["Time"].dt.total_seconds().to_numpy(dtype=np.float64)
+                pt = p_clean[p_tcol].dt.total_seconds().to_numpy(dtype=np.float64)
                 order = np.argsort(pt)
                 pt = pt[order]
                 px = p_clean["X"].to_numpy(dtype=np.float64)[order]
@@ -250,17 +253,17 @@ def build_replay_data(
                 dy = np.gradient(iy)
                 moving = (dx * dx + dy * dy) > 1e-6
                 yaw = np.arctan2(dy, dx)
-                # Hold last valid heading when car is stationary (e.g. pit stop / grid)
                 if moving.any():
                     yaw_series = pd.Series(np.where(moving, yaw, np.nan)).ffill().bfill().fillna(0.0)
                     frames[:, d_idx, 8] = yaw_series.to_numpy(dtype=np.float32)
 
-        # Car telemetry (Speed, Throttle, Brake, Gear, DRS)
+        # Car telemetry (Speed, Throttle, Brake, Gear, DRS, RPM) — same SessionTime clock!
         c_df = car_dict.get(drv_num) if drv_num else None
-        if c_df is not None and not c_df.empty and "Time" in c_df.columns:
-            c_clean = c_df.dropna(subset=["Time"])
+        c_tcol = "SessionTime" if (c_df is not None and "SessionTime" in c_df.columns) else "Time"
+        if c_df is not None and not c_df.empty and c_tcol in c_df.columns:
+            c_clean = c_df.dropna(subset=[c_tcol])
             if len(c_clean) >= 2:
-                ct = c_clean["Time"].dt.total_seconds().to_numpy(dtype=np.float64)
+                ct = c_clean[c_tcol].dt.total_seconds().to_numpy(dtype=np.float64)
                 order = np.argsort(ct)
                 ct = ct[order]
                 if "Speed" in c_clean.columns:

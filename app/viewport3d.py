@@ -90,6 +90,7 @@ class Circuit3DViewport(QWidget):
     def set_focused_driver(self, driver_idx: int) -> None:
         if driver_idx != self._focused_idx:
             self._focused_idx = driver_idx
+            self._snap_camera = True
             self._trail_buf.clear()
 
     def set_show_labels(self, visible: bool) -> None:
@@ -372,7 +373,7 @@ class Circuit3DViewport(QWidget):
                 else:
                     cur_az = float(self.view.opts.get("azimuth", target_az))
                     diff = ((target_az - cur_az + 180.0) % 360.0) - 180.0
-                    self.view.opts["azimuth"] = cur_az + diff * 0.30
+                    self.view.opts["azimuth"] = cur_az + diff * 0.55
                 self.view.opts["elevation"] = 4.5
                 self.view.opts["distance"] = 10.5
                 self.view.update()

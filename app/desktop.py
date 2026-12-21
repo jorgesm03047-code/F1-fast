@@ -369,10 +369,10 @@ class PitWallWindow(QMainWindow):
         self.rcm_df = pd.DataFrame()
         self._workers: list[AsyncWorker] = []
 
-        # Playback state (60 FPS timer)
+        # Playback state (60 FPS timer, 1x real-time default for exact sync!)
         self._playing = False
         self._t_current = 0.0
-        self._speed_mult = 10.0
+        self._speed_mult = 1.0
         self._focused_idx = 0
         self._last_tick = time.perf_counter()
         self._last_tower_update = 0.0
@@ -602,7 +602,7 @@ class PitWallWindow(QMainWindow):
             sb = QPushButton(f"{mult}x")
             sb.setCheckable(True)
             sb.setFixedWidth(38)
-            if mult == 10:
+            if mult == 1:
                 sb.setChecked(True)
             sb.clicked.connect(lambda _=False, m=float(mult): self._set_speed(m))
             self._spd_group.addButton(sb)
@@ -974,7 +974,7 @@ class PitWallWindow(QMainWindow):
         self._playing = False
         self.btn_play.setText("PLAY")
         self._timer.stop()
-        self.audio_engine.update(4500.0, 0.0, 1, "", False)
+        self.audio_engine.update(4500.0, 0.0, 0.0, 1, "", False, self._speed_mult)
 
     def _toggle_play(self) -> None:
         if self._playing:
@@ -1031,6 +1031,7 @@ class PitWallWindow(QMainWindow):
             return
         frac = val / 10000.0
         self._t_current = self.replay.t_start + frac * (self.replay.t_end - self.replay.t_start)
+        self.viewport3d._snap_camera = True
         self._render_current_frame(force_tower=True)
 
     def _on_playback_tick(self) -> None:
@@ -1092,8 +1093,10 @@ class PitWallWindow(QMainWindow):
         self.lbl_hud_rpm.setText(f"{int(round(rpm)):05d} RPM")
         self.lbl_hud_pu.setText(f"PU: {pu_name}")
 
-        # Real-time V6 Turbo Hybrid engine sound for focused car
-        self.audio_engine.update(rpm, float(thr), gear, team, self._playing and bool(active[f_idx]))
+        # Real-time 1:1 RPM-locked V6 Turbo Hybrid engine sound for focused car
+        self.audio_engine.update(
+            rpm, float(thr), float(brk), gear, team, self._playing and bool(active[f_idx]), self._speed_mult
+        )
 
         # Load real official car & driver photo when focused car changes
         self._load_focused_media_async(drv, team, rep.year, rep.driver_headshots.get(drv, ""))
