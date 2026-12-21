@@ -40,7 +40,8 @@ class Circuit3DViewport(QWidget):
         layout.addWidget(self.view)
 
         self._replay: ReplayData | None = None
-        self._camera_mode: str = "orbit"  # "orbit", "top", "follow", "chase"
+        self._camera_mode: str = "orbit"  # "orbit", "top", "follow", "chase", "onboard"
+        self._snap_camera: bool = True
         self._focused_idx: int = 0
         self._show_labels: bool = True
         self._show_racing_line: bool = True
@@ -72,6 +73,7 @@ class Circuit3DViewport(QWidget):
 
     def set_camera_mode(self, mode: str) -> None:
         self._camera_mode = mode
+        self._snap_camera = True
         if mode == "top":
             self.view.setCameraPosition(pos=QVector3D(0, 0, 0), distance=265, elevation=89, azimuth=-90)
         elif mode == "orbit":
@@ -81,7 +83,7 @@ class Circuit3DViewport(QWidget):
         elif mode == "chase":
             self.view.setCameraPosition(distance=30, elevation=18)
         elif mode == "onboard":
-            self.view.setCameraPosition(distance=4.2, elevation=10.5)
+            self.view.setCameraPosition(distance=10.5, elevation=4.5)
         self.view.update()
 
     def set_focused_driver(self, driver_idx: int) -> None:
@@ -289,7 +291,11 @@ class Circuit3DViewport(QWidget):
         wz = vz + zs[:, None]
 
         # Park inactive/retired cars out of sight below the grid
+        # In ONBOARD mode, also hide focused car's own mesh so it doesn't clip the T-Cam Halo overlay
         inactive = ~active
+        if self._camera_mode == "onboard" and 0 <= self._focused_idx < n_drv:
+            inactive = inactive.copy()
+            inactive[self._focused_idx] = True
         if np.any(inactive):
             wz[inactive, :] = -200.0
 
@@ -328,24 +334,32 @@ class Circuit3DViewport(QWidget):
                 # Smooth behind-the-rear-wing chase cam following the car's live yaw!
                 self.view.opts["center"] = QVector3D(float(xs[idx]), float(ys[idx]), float(zs[idx]) + 1.4)
                 target_az = float(np.rad2deg(yaws[idx])) + 180.0
-                cur_az = float(self.view.opts.get("azimuth", target_az))
-                diff = ((target_az - cur_az + 180.0) % 360.0) - 180.0
-                self.view.opts["azimuth"] = cur_az + diff * 0.14
+                if self._snap_camera:
+                    self.view.opts["azimuth"] = target_az
+                    self._snap_camera = False
+                else:
+                    cur_az = float(self.view.opts.get("azimuth", target_az))
+                    diff = ((target_az - cur_az + 180.0) % 360.0) - 180.0
+                    self.view.opts["azimuth"] = cur_az + diff * 0.14
                 self.view.opts["elevation"] = 18.0
                 self.view.opts["distance"] = 30.0
                 self.view.update()
             elif self._camera_mode == "onboard":
-                # Authentic F1 TV T-Cam POV: mounted right on the T-Cam above the helmet,
-                # looking directly over the Halo, nosecone, and front tyres down the track!
-                look_ahead = 2.6
+                # Authentic F1 TV T-Cam POV: look straight ahead down the 3D track
+                # right over the painted Halo, steering Pirelli tyres & nosecone!
+                look_ahead = 12.0
                 fx = float(xs[idx]) + float(np.cos(yaws[idx])) * look_ahead
                 fy = float(ys[idx]) + float(np.sin(yaws[idx])) * look_ahead
-                fz = float(zs[idx]) + 0.95
+                fz = float(zs[idx]) + 1.15
                 self.view.opts["center"] = QVector3D(fx, fy, fz)
                 target_az = float(np.rad2deg(yaws[idx])) + 180.0
-                cur_az = float(self.view.opts.get("azimuth", target_az))
-                diff = ((target_az - cur_az + 180.0) % 360.0) - 180.0
-                self.view.opts["azimuth"] = cur_az + diff * 0.28
-                self.view.opts["elevation"] = 10.5
-                self.view.opts["distance"] = 4.2
+                if self._snap_camera:
+                    self.view.opts["azimuth"] = target_az
+                    self._snap_camera = False
+                else:
+                    cur_az = float(self.view.opts.get("azimuth", target_az))
+                    diff = ((target_az - cur_az + 180.0) % 360.0) - 180.0
+                    self.view.opts["azimuth"] = cur_az + diff * 0.30
+                self.view.opts["elevation"] = 4.5
+                self.view.opts["distance"] = 10.5
                 self.view.update()
