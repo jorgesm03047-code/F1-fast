@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -13,9 +14,17 @@ if str(ROOT_DIR) not in sys.path:
 
 import PySide6
 
+# Qt 6.12+ on macOS skips plugins inside dot-prefixed folders like `.venv`.
+# Symlink platform plugins into a non-hidden temp folder so `cocoa` always loads.
 _qt_platforms = Path(PySide6.__file__).resolve().parent / "Qt" / "plugins" / "platforms"
 if _qt_platforms.exists():
-    os.environ.setdefault("QT_QPA_PLATFORM_PLUGIN_PATH", str(_qt_platforms))
+    _safe_platforms = Path(tempfile.gettempdir()) / "f1_pitwall_qt_platforms"
+    _safe_platforms.mkdir(parents=True, exist_ok=True)
+    for _plugin in _qt_platforms.iterdir():
+        _dst = _safe_platforms / _plugin.name
+        if not _dst.exists() and not _dst.is_symlink():
+            _dst.symlink_to(_plugin)
+    os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(_safe_platforms)
 
 import pandas as pd
 from PySide6.QtCore import Qt, QThread, Signal
