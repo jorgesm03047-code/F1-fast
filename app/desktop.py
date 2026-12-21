@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -9,6 +10,12 @@ from typing import Any, Callable
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
+
+import PySide6
+
+_qt_platforms = Path(PySide6.__file__).resolve().parent / "Qt" / "plugins" / "platforms"
+if _qt_platforms.exists():
+    os.environ.setdefault("QT_QPA_PLATFORM_PLUGIN_PATH", str(_qt_platforms))
 
 import pandas as pd
 from PySide6.QtCore import Qt, QThread, Signal
