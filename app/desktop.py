@@ -27,6 +27,7 @@ if _qt_platforms.exists():
     os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(_safe_platforms)
 
 import pandas as pd
+import scipy.interpolate  # Preload on main thread (8MB stack) so QThread never overflows importing scipy
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -295,6 +296,7 @@ class AsyncWorker(QThread):
 
     def __init__(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         super().__init__()
+        self.setStackSize(8 * 1024 * 1024)  # 8 MB stack on macOS to prevent parser stack overflow
         self._fn = fn
         self._args = args
         self._kwargs = kwargs
