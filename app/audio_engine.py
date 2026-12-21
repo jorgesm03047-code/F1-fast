@@ -1,10 +1,10 @@
-"""1:1 RPM-locked F1 V6 Turbo Hybrid audio engine calibrated from real YouTube WAV spectra.
+"""Real sample-based F1 engine audio engine (Assetto Corsa style steady-grain pitch shifting).
 
-Instead of looping a multi-second YouTube clip (whose own accelerations and
-shifts would desync from the telemetry), this engine extracts the real harmonic
-spectral fingerprint from each YouTube power-unit WAV (RB21 Honda, Ferrari,
-Mercedes, Renault) and drives every single sample directly from the focused
-car's live FastF1 RPM, Throttle, Brake, and Gear on the exact same frame clock.
+Extracts the cleanest steady-RPM audio grain (~0.45 s, zero random gear shifts)
+from each real YouTube F1 onboard WAV (RB21 Honda, Ferrari, Mercedes, Renault)
+and plays the REAL recorded audio samples pitch-shifted 1:1 by the car's live
+FastF1 RPM, crossfading to the real off-throttle RB21 recording on braking/lift-off
+and triggering ignition cuts on live upshifts and blips on live downshifts.
 """
 
 from __future__ import annotations
@@ -28,16 +28,6 @@ PU_FILE_MAP: dict[str, str] = {
     "RENAULT": "renault.wav",
 }
 
-# Fallback harmonic weights if WAVs are not present
-DEFAULT_HARMONICS: dict[str, list[float]] = {
-    "HONDA RBPT": [0.38, 0.28, 0.85, 0.34, 0.42, 0.30, 0.22, 0.16],
-    "FERRARI":    [0.30, 0.25, 0.88, 0.38, 0.50, 0.36, 0.28, 0.20],
-    "MERCEDES":   [0.36, 0.32, 0.82, 0.30, 0.40, 0.26, 0.20, 0.14],
-    "RENAULT":    [0.44, 0.36, 0.78, 0.34, 0.36, 0.24, 0.18, 0.12],
-}
-
-HARMONIC_ORDERS = (1.0, 1.5, 2.0, 3.0, 4.5, 6.0, 7.5, 9.0)
-
 
 def get_power_unit_for_team(team_name: str) -> str:
     t = team_name.lower()
@@ -50,74 +40,108 @@ def get_power_unit_for_team(team_name: str) -> str:
     return "MERCEDES"
 
 
-def _extract_spectral_profile(path: Path, fallback: list[float]) -> np.ndarray:
-    """Measure real harmonic balance from the extracted YouTube WAV via FFT."""
+def _extract_steady_grain(path: Path, prefer_high_rpm: bool = True) -> tuple[np.ndarray, float] | None:
+    """Find the cleanest ~0.45s steady-RPM window inside a real F1 WAV and make a seamless loop.
+
+    Returns (loop_samples_float32, estimated_base_rpm).
+    """
     if not path.exists() or path.stat().st_size < 16000:
-        return np.array(fallback, dtype=np.float64)
+        return None
     try:
         with wave.open(str(path), "rb") as wf:
-            raw = wf.readframes(min(wf.getnframes(), SAMPLE_RATE * 6))
-            data = np.frombuffer(raw, dtype=np.int16).astype(np.float64) / 32768.0
+            raw = wf.readframes(wf.getnframes())
+            data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
             if wf.getnchannels() == 2:
                 data = data.reshape(-1, 2).mean(axis=1)
-        win = np.hanning(len(data))
-        spec = np.abs(np.fft.rfft(data * win))
-        freqs = np.fft.rfftfreq(len(data), 1.0 / SAMPLE_RATE)
-
-        # Find dominant V6 firing peak between 300 Hz and 700 Hz (9,000–13,000 RPM)
-        band = (freqs >= 300.0) & (freqs <= 700.0)
-        if not np.any(band):
-            return np.array(fallback, dtype=np.float64)
-        f_v6 = float(freqs[band][int(np.argmax(spec[band]))])
-        f_crank = f_v6 / 3.0
-
-        weights = []
-        for order in HARMONIC_ORDERS:
-            target = f_crank * order
-            m = (freqs >= target * 0.92) & (freqs <= target * 1.08)
-            val = float(np.max(spec[m])) if np.any(m) else 0.0
-            weights.append(val)
-        arr = np.array(weights, dtype=np.float64)
-        mx = float(np.max(arr))
-        if mx > 1e-6:
-            arr = arr / mx
-            # Blend 65% real YouTube FFT spectrum + 35% clean V6 baseline for crispness
-            return 0.65 * arr + 0.35 * np.array(fallback, dtype=np.float64)
     except Exception:
-        pass
-    return np.array(fallback, dtype=np.float64)
+        return None
+
+    win_len = int(SAMPLE_RATE * 0.55)
+    hop = int(SAMPLE_RATE * 0.15)
+    if len(data) < win_len + 1000:
+        return None
+
+    best_score = -1e9
+    best_start = 0
+    best_rpm = 10500.0
+
+    # Scan windows to find loudest, steadiest-pitch engine note (no gear shift inside!)
+    sub_n = int(SAMPLE_RATE * 0.12)
+    for start in range(0, len(data) - win_len, hop):
+        seg = data[start : start + win_len]
+        rms = float(np.sqrt(np.mean(seg * seg)))
+        if rms < 0.04:
+            continue
+
+        # Measure dominant V6 peak in 3 sub-slices to verify pitch is steady (no shift)
+        peaks = []
+        for s_off in (0, win_len // 2 - sub_n // 2, win_len - sub_n):
+            chunk = seg[s_off : s_off + sub_n] * np.hanning(sub_n)
+            spec = np.abs(np.fft.rfft(chunk))
+            freqs = np.fft.rfftfreq(sub_n, 1.0 / SAMPLE_RATE)
+            band = (freqs >= 240.0) & (freqs <= 720.0)
+            if np.any(band):
+                peaks.append(float(freqs[band][int(np.argmax(spec[band]))]))
+        if len(peaks) < 3:
+            continue
+        p_mean = float(np.mean(peaks))
+        p_std = float(np.std(peaks))
+        est_rpm = float(np.clip(p_mean * 20.0, 6500.0, 12800.0))
+
+        # Prefer steady pitch (low std) + strong engine loudness
+        rpm_bonus = (est_rpm / 12000.0) if prefer_high_rpm else (1.0 - abs(est_rpm - 8200.0) / 6000.0)
+        score = rms * 2.5 + rpm_bonus * 0.6 - (p_std / max(p_mean, 1.0)) * 8.0
+        if score > best_score:
+            best_score = score
+            best_start = start
+            best_rpm = est_rpm
+
+    grain = data[best_start : best_start + win_len].copy()
+    peak_amp = float(np.max(np.abs(grain)))
+    if peak_amp > 1e-4:
+        grain = grain / peak_amp * 0.85
+
+    # Seamless crossfade tail into head so looping has zero clicks!
+    xfade = int(SAMPLE_RATE * 0.10)
+    ramp = np.linspace(0.0, 1.0, xfade, dtype=np.float32)
+    grain[:xfade] = grain[:xfade] * ramp + grain[-xfade:] * (1.0 - ramp)
+    grain = grain[:-xfade]
+    return grain, best_rpm
 
 
 class F1AudioEngine:
-    """Frame-locked push-mode F1 V6 engine synthesizer calibrated from real YouTube WAVs."""
+    """Real recorded F1 onboard audio player with 1:1 live RPM pitch-shifting & on/off crossfade."""
 
     def __init__(self) -> None:
         self._enabled = True
         self._sink: QAudioSink | None = None
         self._io: QIODevice | None = None
-        self._profiles: dict[str, np.ndarray] = {}
-        self._has_wav: set[str] = set()
 
-        self._phase = 0.0
-        self._turbo_phase = 0.0
-        self._growl_phase = 0.0
-        self._cur_rpm = 5000.0
+        # pu -> (grain_float32, base_rpm)
+        self._on_grains: dict[str, tuple[np.ndarray, float]] = {}
+        self._off_grains: dict[str, tuple[np.ndarray, float]] = {}
+
+        self._on_cursor = 0.0
+        self._off_cursor = 0.0
+        self._cur_rpm = 5500.0
         self._cur_thr = 0.0
         self._prev_gear = 1
         self._shift_cut = 0
         self._blip_samples = 0
-        self._volume = 0.42
-        self._load_profiles()
+        self._volume = 0.72
+        self._load_all_grains()
 
-    def _load_profiles(self) -> None:
+    def _load_all_grains(self) -> None:
         for pu, fname in PU_FILE_MAP.items():
-            p = AUDIO_DIR / fname
-            if p.exists() and p.stat().st_size > 16000:
-                self._has_wav.add(pu)
-            self._profiles[pu] = _extract_spectral_profile(p, DEFAULT_HARMONICS[pu])
+            on_res = _extract_steady_grain(AUDIO_DIR / fname, prefer_high_rpm=True)
+            if on_res is not None:
+                self._on_grains[pu] = on_res
+            off_res = _extract_steady_grain(AUDIO_DIR / fname.replace(".wav", "_off.wav"), prefer_high_rpm=False)
+            if off_res is not None:
+                self._off_grains[pu] = off_res
 
     def has_real_sample(self, team_name: str) -> bool:
-        return get_power_unit_for_team(team_name) in self._has_wav
+        return get_power_unit_for_team(team_name) in self._on_grains
 
     def start(self) -> None:
         if self._sink is not None:
@@ -131,7 +155,7 @@ class F1AudioEngine:
             fmt.setChannelCount(1)
             fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
             self._sink = QAudioSink(out_dev, fmt)
-            self._sink.setBufferSize(6144)  # Tight ~70ms max latency for instant sync
+            self._sink.setBufferSize(6144)
             self._io = self._sink.start()
         except Exception:
             self._sink = None
@@ -144,69 +168,73 @@ class F1AudioEngine:
         elif enabled and self._sink is not None:
             self._sink.resume()
 
+    @staticmethod
+    def _sample_loop(grain: np.ndarray, cursor: float, rates: np.ndarray) -> tuple[np.ndarray, float]:
+        n_len = len(grain)
+        pos = (cursor + np.cumsum(rates)) % n_len
+        idx0 = pos.astype(np.int64)
+        idx1 = (idx0 + 1) % n_len
+        frac = (pos - idx0).astype(np.float32)
+        out = grain[idx0] * (1.0 - frac) + grain[idx1] * frac
+        return out, float(pos[-1])
+
     def _render_chunk(
         self, n_samples: int, rpm: float, throttle: float, brake: float, gear: int, team_name: str
     ) -> bytes:
         pu = get_power_unit_for_team(team_name)
-        weights = self._profiles.get(pu, np.array(DEFAULT_HARMONICS["HONDA RBPT"]))
+        on_entry = self._on_grains.get(pu)
+        if on_entry is None and self._on_grains:
+            on_entry = next(iter(self._on_grains.values()))
+        if on_entry is None:
+            return bytes(n_samples * 2)
 
-        target_rpm = float(np.clip(rpm if rpm > 500 else 4200.0, 3800.0, 13600.0))
+        target_rpm = float(np.clip(rpm if rpm > 500 else 4500.0, 3800.0, 13600.0))
         target_thr = float(np.clip(throttle / 100.0, 0.0, 1.0))
 
-        # Exact gear shift detection locked to telemetry frame!
+        # Exact live gear-shift events (upshift cut / downshift blip)
         if gear != self._prev_gear and gear > 0 and self._prev_gear > 0:
             if gear > self._prev_gear:
-                # Upshift: crisp 32ms ignition cut
-                self._shift_cut = int(SAMPLE_RATE * 0.032)
+                self._shift_cut = int(SAMPLE_RATE * 0.035)
             else:
-                # Downshift: sharp 45ms throttle blip
-                self._blip_samples = int(SAMPLE_RATE * 0.045)
+                self._blip_samples = int(SAMPLE_RATE * 0.050)
         self._prev_gear = gear
 
         rpm_vec = np.linspace(self._cur_rpm, target_rpm, n_samples, dtype=np.float64)
-        thr_vec = np.linspace(self._cur_thr, target_thr, n_samples, dtype=np.float64)
+        thr_vec = np.linspace(self._cur_thr, target_thr, n_samples, dtype=np.float32)
         self._cur_rpm = target_rpm
         self._cur_thr = target_thr
 
-        # Downshift blip raises RPM briefly right on the downshift
         if self._blip_samples > 0:
             bl = min(self._blip_samples, n_samples)
-            rpm_vec[:bl] += 950.0
-            thr_vec[:bl] = np.maximum(thr_vec[:bl], 0.55)
+            rpm_vec[:bl] += 900.0
+            thr_vec[:bl] = np.maximum(thr_vec[:bl], 0.50)
             self._blip_samples -= bl
 
-        # 4-stroke V6 firing frequency locked 1:1 to live RPM
-        crank_hz = rpm_vec / 60.0
-        phases = self._phase + np.cumsum((2.0 * np.pi * crank_hz) / SAMPLE_RATE)
-        self._phase = float(phases[-1] % (2.0 * np.pi))
+        # Pitch-shift the REAL recorded engine grain 1:1 with live RPM!
+        on_grain, on_base_rpm = on_entry
+        on_rates = np.clip(rpm_vec / on_base_rpm, 0.42, 1.55)
+        sig_on, self._on_cursor = self._sample_loop(on_grain, self._on_cursor, on_rates)
 
-        sig = np.zeros(n_samples, dtype=np.float64)
-        for order, w in zip(HARMONIC_ORDERS, weights):
-            sig += float(w) * np.sin(phases * order)
+        # Crossfade smoothly to the REAL off-throttle RB21 recording when lifting/braking!
+        off_entry = self._off_grains.get(pu)
+        if off_entry is not None:
+            off_grain, off_base_rpm = off_entry
+            off_rates = np.clip(rpm_vec / off_base_rpm, 0.42, 1.45)
+            sig_off, self._off_cursor = self._sample_loop(off_grain, self._off_cursor, off_rates)
+            blend = np.clip(thr_vec * 1.6, 0.0, 1.0)
+            sig = sig_on * blend + sig_off * (1.0 - blend)
+        else:
+            sig = sig_on
 
-        load = 0.28 + 0.72 * thr_vec
-        sig = np.tanh(sig * (1.1 + 1.25 * load))
-
-        # MGU-H / Turbocharger whine locked to live RPM & throttle
-        turbo_hz = 1650.0 + (rpm_vec - 3800.0) * 0.38
-        t_phases = self._turbo_phase + np.cumsum((2.0 * np.pi * turbo_hz) / SAMPLE_RATE)
-        self._turbo_phase = float(t_phases[-1] % (2.0 * np.pi))
-        sig += 0.16 * (0.20 + 0.80 * thr_vec) * np.sin(t_phases)
-
-        # Authentic Honda RBPT / Renault off-throttle cylinder-cut growl when braking/coasting
-        if target_thr < 0.18 and target_rpm > 6200.0:
-            growl_strength = 0.52 if pu in ("HONDA RBPT", "RENAULT") else 0.26
-            g_phases = self._growl_phase + np.cumsum((2.0 * np.pi * crank_hz * 0.5) / SAMPLE_RATE)
-            self._growl_phase = float(g_phases[-1] % (2.0 * np.pi))
-            mod = 0.5 + 0.5 * np.sign(np.sin(g_phases))
-            sig = sig * (1.0 - growl_strength * 0.45 * mod) + 0.16 * growl_strength * np.sin(g_phases)
+        gain = (0.45 + 0.55 * thr_vec) * self._volume
+        sig = sig * gain
 
         if self._shift_cut > 0:
             cut = min(self._shift_cut, n_samples)
-            sig[:cut] *= 0.14
+            sig[:cut] *= 0.16
             self._shift_cut -= cut
 
-        out = np.clip(sig * load * self._volume * 0.48, -0.95, 0.95)
+        out = np.clip(sig, -0.95, 0.95)
         return (out * 32767.0).astype(np.int16).tobytes()
 
     def update(
@@ -219,7 +247,6 @@ class F1AudioEngine:
         playing: bool,
         speed_mult: float = 1.0,
     ) -> None:
-        # Automatically mute during extreme fast-forward (>4x) so sound never turns to noise
         active = self._enabled and playing and speed_mult <= 4.0
         if not active:
             if self._sink is not None:
