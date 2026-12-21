@@ -55,13 +55,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.audio_engine import F1AudioEngine, get_power_unit_for_team
 from app.backend import (
     ensure_telemetry_loaded,
     format_laptime,
     get_available_sessions,
     get_compound_color_safe,
     get_driver_color_safe,
+    get_power_unit_for_team,
     get_season_schedule,
     has_valid_f1_auth,
     init_cache,
@@ -383,7 +383,6 @@ class PitWallWindow(QMainWindow):
         self._load_seq: int = 0
         self._prev_yaw: float = 0.0
         self._smooth_steer: float = 0.0
-        self.audio_engine = F1AudioEngine()
 
         self._timer = QTimer(self)
         self._timer.setInterval(16)
@@ -645,12 +644,6 @@ class PitWallWindow(QMainWindow):
         self.btn_tags.setChecked(True)
         self.btn_tags.clicked.connect(lambda checked: self.viewport3d.set_show_labels(checked))
         tr.addWidget(self.btn_tags)
-
-        self.btn_audio = QPushButton("SOUND")
-        self.btn_audio.setCheckable(True)
-        self.btn_audio.setChecked(True)
-        self.btn_audio.clicked.connect(self._on_audio_toggled)
-        tr.addWidget(self.btn_audio)
 
         hl.addLayout(tr)
 
@@ -917,7 +910,6 @@ class PitWallWindow(QMainWindow):
             return
 
         self._pause()
-        self.audio_engine.stop()
         self._load_seq += 1
         req_seq = self._load_seq
         self._set_busy(True, f"Loading & building 3D telemetry tensor for {event_name} {year} ({session_name})...")
@@ -974,7 +966,6 @@ class PitWallWindow(QMainWindow):
         self._playing = False
         self.btn_play.setText("PLAY")
         self._timer.stop()
-        self.audio_engine.update(4500.0, 0.0, 0.0, 1, "", False, self._speed_mult)
 
     def _toggle_play(self) -> None:
         if self._playing:
@@ -993,10 +984,6 @@ class PitWallWindow(QMainWindow):
         if show_ob:
             self.onboard_overlay.setGeometry(self.viewport3d.rect())
             self.onboard_overlay.raise_()
-
-    def _on_audio_toggled(self, checked: bool) -> None:
-        self.audio_engine.set_enabled(checked)
-        self.btn_audio.setText("SOUND" if checked else "MUTED")
 
     def _load_focused_media_async(self, drv: str, team: str, year: int, headshot_url: str) -> None:
         cache_key = f"{year}:{drv}:{team}"
@@ -1092,11 +1079,6 @@ class PitWallWindow(QMainWindow):
         self.lbl_drs.style().polish(self.lbl_drs)
         self.lbl_hud_rpm.setText(f"{int(round(rpm)):05d} RPM")
         self.lbl_hud_pu.setText(f"PU: {pu_name}")
-
-        # Real-time 1:1 RPM-locked V6 Turbo Hybrid engine sound for focused car
-        self.audio_engine.update(
-            rpm, float(thr), float(brk), gear, team, self._playing and bool(active[f_idx]), self._speed_mult
-        )
 
         # Load real official car & driver photo when focused car changes
         self._load_focused_media_async(drv, team, rep.year, rep.driver_headshots.get(drv, ""))
@@ -1253,7 +1235,6 @@ class PitWallWindow(QMainWindow):
 
     def closeEvent(self, event: Any) -> None:
         self._timer.stop()
-        self.audio_engine.stop()
         for w in list(self._workers):
             if w.isRunning():
                 w.quit()

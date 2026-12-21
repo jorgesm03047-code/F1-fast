@@ -239,6 +239,18 @@ def compute_telemetry_delta(
     return grid, (t_cmp_interp - t_ref_interp)
 
 
+def get_power_unit_for_team(team_name: str) -> str:
+    """Map an F1 constructor name to its Power Unit manufacturer."""
+    t = team_name.lower()
+    if any(k in t for k in ("red bull", "rb", "alphatauri", "toro rosso", "racing bulls")):
+        return "HONDA RBPT"
+    if any(k in t for k in ("ferrari", "haas", "sauber", "alfa romeo")):
+        return "FERRARI"
+    if any(k in t for k in ("alpine", "renault")):
+        return "RENAULT"
+    return "MERCEDES"
+
+
 def rotate_xy(x: np.ndarray, y: np.ndarray, angle_deg: float) -> tuple[np.ndarray, np.ndarray]:
     rad = np.deg2rad(angle_deg)
     cos_a, sin_a = np.cos(rad), np.sin(rad)
