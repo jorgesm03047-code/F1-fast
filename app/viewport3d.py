@@ -35,8 +35,8 @@ class Circuit3DViewport(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         self.view = gl.GLViewWidget()
-        self.view.setBackgroundColor(QColor("#08090C"))
-        self.view.setCameraPosition(distance=195, elevation=36, azimuth=-55)
+        self.view.setBackgroundColor(QColor("#0D1219"))
+        self.view.setCameraPosition(distance=245, elevation=46, azimuth=-55)
         layout.addWidget(self.view)
 
         self._replay: ReplayData | None = None
@@ -64,22 +64,23 @@ class Circuit3DViewport(QWidget):
 
     def _add_base_grid(self) -> None:
         grid = gl.GLGridItem()
-        grid.setSize(300, 300)
+        grid.setSize(320, 320)
         grid.setSpacing(20, 20)
-        grid.setColor((28, 34, 46, 85))
+        grid.setColor((45, 58, 78, 95))
         grid.translate(0, 0, -1.6)
         self.view.addItem(grid)
 
     def set_camera_mode(self, mode: str) -> None:
         self._camera_mode = mode
         if mode == "top":
-            self.view.setCameraPosition(pos=QVector3D(0, 0, 0), distance=235, elevation=89, azimuth=-90)
+            self.view.setCameraPosition(pos=QVector3D(0, 0, 0), distance=265, elevation=89, azimuth=-90)
         elif mode == "orbit":
-            self.view.setCameraPosition(pos=QVector3D(0, 0, 0), distance=195, elevation=36, azimuth=-55)
+            self.view.setCameraPosition(pos=QVector3D(0, 0, 0), distance=245, elevation=46, azimuth=-55)
         elif mode == "follow":
-            self.view.setCameraPosition(distance=46, elevation=28)
+            self.view.setCameraPosition(distance=52, elevation=32)
         elif mode == "chase":
-            self.view.setCameraPosition(distance=24, elevation=14)
+            self.view.setCameraPosition(distance=30, elevation=18)
+        self.view.update()
 
     def set_focused_driver(self, driver_idx: int) -> None:
         if driver_idx != self._focused_idx:
@@ -108,36 +109,36 @@ class Circuit3DViewport(QWidget):
         if len(track) >= 4:
             tangents, normals, curvature = compute_track_frame(track)
 
-            # 1. Outer grass / run-off apron skirt so circuit shape is unmistakably clear
-            sk_v, sk_f = build_ribbon(track, normals, -6.2, 6.2, z_offset=-0.12)
+            # 1. Outer grass / run-off apron skirt so circuit shape pops unmistakably
+            sk_v, sk_f = build_ribbon(track, normals, -7.8, 7.8, z_offset=-0.12)
             skirt = gl.GLMeshItem(
                 vertexes=sk_v,
                 faces=sk_f,
-                color=(0.06, 0.11, 0.09, 0.92),
+                color=(0.11, 0.22, 0.16, 0.96),
                 smooth=False,
                 drawEdges=False,
             )
             self.view.addItem(skirt)
 
-            # 2. Raised 3D dark motorsport asphalt surface
-            asp_v, asp_f = build_ribbon(track, normals, -3.0, 3.0, z_offset=0.05)
+            # 2. Raised 3D high-contrast motorsport asphalt surface
+            asp_v, asp_f = build_ribbon(track, normals, -3.4, 3.4, z_offset=0.06)
             asphalt = gl.GLMeshItem(
                 vertexes=asp_v,
                 faces=asp_f,
-                color=(0.13, 0.14, 0.17, 1.0),
+                color=(0.24, 0.27, 0.33, 1.0),
                 smooth=False,
                 drawEdges=False,
             )
             self.view.addItem(asphalt)
 
-            # 3. Crisp white track limits lines on both sides
-            left_edge = track + normals * 3.0 + np.array([0, 0, 0.16], dtype=np.float32)
-            right_edge = track - normals * 3.0 + np.array([0, 0, 0.16], dtype=np.float32)
-            self.view.addItem(gl.GLLinePlotItem(pos=left_edge, color=(0.82, 0.86, 0.92, 0.72), width=1.4, antialias=True))
-            self.view.addItem(gl.GLLinePlotItem(pos=right_edge, color=(0.82, 0.86, 0.92, 0.72), width=1.4, antialias=True))
+            # 3. Crisp bright white track limits lines on both sides
+            left_edge = track + normals * 3.4 + np.array([0, 0, 0.18], dtype=np.float32)
+            right_edge = track - normals * 3.4 + np.array([0, 0, 0.18], dtype=np.float32)
+            self.view.addItem(gl.GLLinePlotItem(pos=left_edge, color=(0.95, 0.97, 1.0, 0.92), width=2.0, antialias=True))
+            self.view.addItem(gl.GLLinePlotItem(pos=right_edge, color=(0.95, 0.97, 1.0, 0.92), width=2.0, antialias=True))
 
             # 4. Alternating Red & White 3D Kerbs (pianos) on high-curvature corners
-            kv, kf, kc = build_kerbs_mesh(track, normals, curvature, half_width=3.0, kerb_width=0.85)
+            kv, kf, kc = build_kerbs_mesh(track, normals, curvature, half_width=3.4, kerb_width=1.05)
             if len(kf) > 0:
                 kerbs = gl.GLMeshItem(
                     vertexes=kv,
@@ -316,11 +317,11 @@ class Circuit3DViewport(QWidget):
                 self.view.update()
             elif self._camera_mode == "chase":
                 # Smooth behind-the-rear-wing chase cam following the car's live yaw!
-                self.view.opts["center"] = QVector3D(float(xs[idx]), float(ys[idx]), float(zs[idx]) + 1.2)
+                self.view.opts["center"] = QVector3D(float(xs[idx]), float(ys[idx]), float(zs[idx]) + 1.4)
                 target_az = float(np.rad2deg(yaws[idx])) + 180.0
                 cur_az = float(self.view.opts.get("azimuth", target_az))
                 diff = ((target_az - cur_az + 180.0) % 360.0) - 180.0
                 self.view.opts["azimuth"] = cur_az + diff * 0.14
-                self.view.opts["elevation"] = 14.0
-                self.view.opts["distance"] = 24.0
+                self.view.opts["elevation"] = 18.0
+                self.view.opts["distance"] = 30.0
                 self.view.update()

@@ -845,6 +845,10 @@ class PitWallWindow(QMainWindow):
         self._on_event_changed()
         self._set_busy(False, f"READY  |  {len(df)} Grands Prix loaded. Select a session or click SPAIN 24 / MONZA 24.")
 
+        # Auto-load a session immediately on first launch if F1 auth is already active
+        if self.replay is None and has_valid_f1_auth() and not df.empty:
+            self._load_session_async(2024, "Bahrain Grand Prix", "Race")
+
     def _on_event_changed(self) -> None:
         if self.schedule_df.empty:
             return
