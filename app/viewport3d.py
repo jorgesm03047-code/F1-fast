@@ -1,12 +1,20 @@
-"""GPU-accelerated OpenGL 3D F1 Circuit & Live Cars Viewport (PySide6 + PyQtGraph OpenGL)."""
+"""GPU-accelerated OpenGL 3D F1 Circuit & Articulated 3D F1 Cars Viewport."""
 
 from __future__ import annotations
 
 import numpy as np
 import pyqtgraph.opengl as gl
-from PySide6.QtGui import QColor, QVector3D
+from PySide6.QtGui import QColor, QFont, QVector3D
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
+from app.models3d import (
+    build_f1_car_template,
+    build_kerbs_mesh,
+    build_ribbon,
+    build_start_gantry_mesh,
+    compute_track_frame,
+    speed_to_rgba,
+)
 from app.replay_engine import ReplayData
 
 
@@ -17,44 +25,9 @@ def _hex_to_rgba(hex_color: str, alpha: float = 1.0) -> tuple[float, float, floa
     return (c.redF(), c.greenF(), c.blueF(), alpha)
 
 
-def _build_track_ribbon_mesh(track_xyz: np.ndarray, half_width: float = 2.4) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build a 3D ribbon mesh (vertices, faces, left_edge, right_edge) from centerline [M, 3]."""
-    pts = track_xyz.astype(np.float32)
-    n = len(pts)
-    if n < 3:
-        return np.zeros((0, 3), dtype=np.float32), np.zeros((0, 3), dtype=np.int32), pts, pts
-
-    tangents = np.zeros_like(pts)
-    tangents[1:-1] = pts[2:] - pts[:-2]
-    tangents[0] = pts[1] - pts[-2]
-    tangents[-1] = tangents[0]
-
-    # Perpendicular in XY plane
-    normals = np.zeros_like(pts)
-    normals[:, 0] = -tangents[:, 1]
-    normals[:, 1] = tangents[:, 0]
-    lengths = np.linalg.norm(normals[:, :2], axis=1, keepdims=True)
-    lengths = np.maximum(lengths, 1e-6)
-    normals[:, :2] /= lengths
-
-    left_edge = pts + normals * half_width
-    right_edge = pts - normals * half_width
-
-    verts = np.empty((n * 2, 3), dtype=np.float32)
-    verts[0::2] = left_edge
-    verts[1::2] = right_edge
-
-    faces = []
-    for i in range(n - 1):
-        v0, v1, v2, v3 = 2 * i, 2 * i + 1, 2 * (i + 1), 2 * (i + 1) + 1
-        faces.append([v0, v1, v2])
-        faces.append([v1, v3, v2])
-
-    return verts, np.array(faces, dtype=np.int32), left_edge, right_edge
-
-
 class Circuit3DViewport(QWidget):
-    """Real-time OpenGL 3D F1 track + 20 moving cars + 3 camera modes (ORBIT / TOP / FOLLOW)."""
+    """Real-time OpenGL 3D circuit (asphalt, kerbs, gantry, racing line, turn numbers)
+    with 20 articulated 3D F1 car meshes, floating driver tags, and 4 camera modes."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -63,27 +36,38 @@ class Circuit3DViewport(QWidget):
 
         self.view = gl.GLViewWidget()
         self.view.setBackgroundColor(QColor("#08090C"))
-        self.view.setCameraPosition(distance=210, elevation=42, azimuth=-60)
+        self.view.setCameraPosition(distance=195, elevation=36, azimuth=-55)
         layout.addWidget(self.view)
 
         self._replay: ReplayData | None = None
-        self._camera_mode: str = "orbit"  # "orbit", "top", "follow"
+        self._camera_mode: str = "orbit"  # "orbit", "top", "follow", "chase"
         self._focused_idx: int = 0
-        self._car_colors_rgba: np.ndarray = np.zeros((0, 4), dtype=np.float32)
+        self._show_labels: bool = True
+        self._show_racing_line: bool = True
 
-        self._car_scatter: gl.GLScatterPlotItem | None = None
-        self._focus_ring: gl.GLScatterPlotItem | None = None
+        # Reusable 3D F1 car template (scaled cleanly to track width)
+        self._car_verts, self._car_faces, self._car_kinds = build_f1_car_template(scale=1.15)
+        self._n_verts_car = len(self._car_verts)
+        self._n_faces_car = len(self._car_faces)
+
+        # Dynamic GPU items
+        self._cars_mesh: gl.GLMeshItem | None = None
+        self._batched_faces: np.ndarray = np.zeros((0, 3), dtype=np.int32)
+        self._batched_colors: np.ndarray = np.zeros((0, 4), dtype=np.float32)
+        self._car_labels: list[gl.GLTextItem] = []
+        self._racing_line_item: gl.GLLinePlotItem | None = None
         self._trail_item: gl.GLLinePlotItem | None = None
         self._trail_buf: list[np.ndarray] = []
+        self._car_colors_rgba: np.ndarray = np.zeros((0, 4), dtype=np.float32)
 
         self._add_base_grid()
 
     def _add_base_grid(self) -> None:
         grid = gl.GLGridItem()
-        grid.setSize(280, 280)
+        grid.setSize(300, 300)
         grid.setSpacing(20, 20)
-        grid.setColor((34, 38, 51, 90))
-        grid.translate(0, 0, -1.2)
+        grid.setColor((28, 34, 46, 85))
+        grid.translate(0, 0, -1.6)
         self.view.addItem(grid)
 
     def set_camera_mode(self, mode: str) -> None:
@@ -91,101 +75,177 @@ class Circuit3DViewport(QWidget):
         if mode == "top":
             self.view.setCameraPosition(pos=QVector3D(0, 0, 0), distance=235, elevation=89, azimuth=-90)
         elif mode == "orbit":
-            self.view.setCameraPosition(pos=QVector3D(0, 0, 0), distance=205, elevation=38, azimuth=-55)
+            self.view.setCameraPosition(pos=QVector3D(0, 0, 0), distance=195, elevation=36, azimuth=-55)
         elif mode == "follow":
-            self.view.setCameraPosition(distance=58, elevation=26)
+            self.view.setCameraPosition(distance=46, elevation=28)
+        elif mode == "chase":
+            self.view.setCameraPosition(distance=24, elevation=14)
 
     def set_focused_driver(self, driver_idx: int) -> None:
         if driver_idx != self._focused_idx:
             self._focused_idx = driver_idx
             self._trail_buf.clear()
 
+    def set_show_labels(self, visible: bool) -> None:
+        self._show_labels = visible
+        for lbl in self._car_labels:
+            lbl.setVisible(visible)
+
+    def set_show_racing_line(self, visible: bool) -> None:
+        self._show_racing_line = visible
+        if self._racing_line_item is not None:
+            self._racing_line_item.setVisible(visible)
+
     def load_replay(self, replay: ReplayData) -> None:
-        """Build 3D circuit asphalt mesh, track borders, start/finish line, and car markers."""
+        """Build detailed 3D circuit geometry + batched 3D F1 car fleet + floating labels."""
         self.view.clear()
         self._add_base_grid()
         self._replay = replay
         self._trail_buf.clear()
+        self._car_labels.clear()
 
         track = replay.track_xyz
-        if len(track) >= 3:
-            verts, faces, left_e, right_e = _build_track_ribbon_mesh(track, half_width=2.5)
+        if len(track) >= 4:
+            tangents, normals, curvature = compute_track_frame(track)
 
-            # Dark asphalt 3D ribbon
+            # 1. Outer grass / run-off apron skirt so circuit shape is unmistakably clear
+            sk_v, sk_f = build_ribbon(track, normals, -6.2, 6.2, z_offset=-0.12)
+            skirt = gl.GLMeshItem(
+                vertexes=sk_v,
+                faces=sk_f,
+                color=(0.06, 0.11, 0.09, 0.92),
+                smooth=False,
+                drawEdges=False,
+            )
+            self.view.addItem(skirt)
+
+            # 2. Raised 3D dark motorsport asphalt surface
+            asp_v, asp_f = build_ribbon(track, normals, -3.0, 3.0, z_offset=0.05)
             asphalt = gl.GLMeshItem(
-                vertexes=verts,
-                faces=faces,
-                color=(0.11, 0.13, 0.18, 0.96),
-                smooth=True,
+                vertexes=asp_v,
+                faces=asp_f,
+                color=(0.13, 0.14, 0.17, 1.0),
+                smooth=False,
                 drawEdges=False,
             )
             self.view.addItem(asphalt)
 
-            # Crisp glowing track borders
-            border_l = gl.GLLinePlotItem(pos=left_e + np.array([0, 0, 0.15], dtype=np.float32), color=(0.35, 0.42, 0.56, 0.75), width=1.6, antialias=True)
-            border_r = gl.GLLinePlotItem(pos=right_e + np.array([0, 0, 0.15], dtype=np.float32), color=(0.35, 0.42, 0.56, 0.75), width=1.6, antialias=True)
-            center = gl.GLLinePlotItem(pos=track + np.array([0, 0, 0.12], dtype=np.float32), color=(0.22, 0.26, 0.36, 0.45), width=1.0, antialias=True)
-            self.view.addItem(border_l)
-            self.view.addItem(border_r)
-            self.view.addItem(center)
+            # 3. Crisp white track limits lines on both sides
+            left_edge = track + normals * 3.0 + np.array([0, 0, 0.16], dtype=np.float32)
+            right_edge = track - normals * 3.0 + np.array([0, 0, 0.16], dtype=np.float32)
+            self.view.addItem(gl.GLLinePlotItem(pos=left_edge, color=(0.82, 0.86, 0.92, 0.72), width=1.4, antialias=True))
+            self.view.addItem(gl.GLLinePlotItem(pos=right_edge, color=(0.82, 0.86, 0.92, 0.72), width=1.4, antialias=True))
 
-            # Elevation pillars every ~18 points to accentuate 3D height
-            step = max(len(track) // 28, 1)
-            pillar_pts = []
-            for p in track[::step]:
-                if p[2] > 0.6:
-                    pillar_pts.append([p[0], p[1], -1.0])
-                    pillar_pts.append([p[0], p[1], p[2]])
-            if pillar_pts:
-                pillars = gl.GLLinePlotItem(
-                    pos=np.array(pillar_pts, dtype=np.float32),
-                    mode="lines",
-                    color=(0.25, 0.30, 0.42, 0.35),
-                    width=1.0,
+            # 4. Alternating Red & White 3D Kerbs (pianos) on high-curvature corners
+            kv, kf, kc = build_kerbs_mesh(track, normals, curvature, half_width=3.0, kerb_width=0.85)
+            if len(kf) > 0:
+                kerbs = gl.GLMeshItem(
+                    vertexes=kv,
+                    faces=kf,
+                    faceColors=kc,
+                    smooth=False,
+                    drawEdges=False,
                 )
-                self.view.addItem(pillars)
+                self.view.addItem(kerbs)
 
-            # Start/Finish scarlet line across the track
+            # 5. Speed-colored 3D Racing Line along the track
+            spd_rgba = speed_to_rgba(replay.track_speed)
+            self._racing_line_item = gl.GLLinePlotItem(
+                pos=track + np.array([0, 0, 0.24], dtype=np.float32),
+                color=spd_rgba,
+                width=2.8,
+                antialias=True,
+            )
+            self._racing_line_item.setVisible(self._show_racing_line)
+            self.view.addItem(self._racing_line_item)
+
+            # 6. 3D Start/Finish Gantry Arch & Scarlet Grid Line
+            gv, gf, gc = build_start_gantry_mesh(track[0], tangents[0], normals[0], half_width=3.8, height=5.8)
+            gantry = gl.GLMeshItem(vertexes=gv, faces=gf, faceColors=gc, smooth=False, drawEdges=False)
+            self.view.addItem(gantry)
+
             sf_line = gl.GLLinePlotItem(
-                pos=np.array([left_e[0] + [0, 0, 0.35], right_e[0] + [0, 0, 0.35]], dtype=np.float32),
-                color=(0.88, 0.02, 0.0, 1.0),
-                width=4.5,
+                pos=np.array([left_edge[0] + [0, 0, 0.15], right_edge[0] + [0, 0, 0.15]], dtype=np.float32),
+                color=(0.95, 0.05, 0.05, 1.0),
+                width=5.0,
                 antialias=True,
             )
             self.view.addItem(sf_line)
 
-        # Car colors array
+            # 7. Subtle elevation support pillars for dramatic 3D height perception
+            step = max(len(track) // 26, 1)
+            pillar_pts = []
+            for p in track[::step]:
+                if p[2] > 0.7:
+                    pillar_pts.append([p[0], p[1], -1.5])
+                    pillar_pts.append([p[0], p[1], p[2]])
+            if pillar_pts:
+                self.view.addItem(
+                    gl.GLLinePlotItem(
+                        pos=np.array(pillar_pts, dtype=np.float32),
+                        mode="lines",
+                        color=(0.30, 0.36, 0.48, 0.35),
+                        width=1.0,
+                    )
+                )
+
+        # 8. Floating 3D Turn Numbers (T1, T2, ...)
+        turn_font = QFont("Menlo", 9, QFont.Weight.Bold)
+        for cx, cy, cz, label in replay.corners_3d:
+            t_item = gl.GLTextItem(pos=np.array([cx, cy, cz + 1.5]), text=label, color=(148, 163, 184, 210), font=turn_font)
+            self.view.addItem(t_item)
+
+        # 9. Pre-allocate ONE batched 3D Mesh for all 20 F1 cars (ultra-fast GPU draw!)
+        n_drv = len(replay.drivers)
         self._car_colors_rgba = np.array(
             [_hex_to_rgba(replay.driver_colors.get(d, "#38BDF8"), 1.0) for d in replay.drivers],
             dtype=np.float32,
         )
 
-        # 20 Car 3D markers
-        init_pos = np.zeros((len(replay.drivers), 3), dtype=np.float32)
-        self._car_scatter = gl.GLScatterPlotItem(
-            pos=init_pos,
-            color=self._car_colors_rgba,
-            size=14.0,
-            pxMode=True,
-        )
-        self._car_scatter.setGLOptions("translucent")
-        self.view.addItem(self._car_scatter)
+        faces_list = []
+        colors_list = []
+        carbon_col = np.array([0.08, 0.09, 0.12, 1.0], dtype=np.float32)
+        tyre_col = np.array([0.05, 0.05, 0.06, 1.0], dtype=np.float32)
+        helmet_col = np.array([0.96, 0.96, 0.98, 1.0], dtype=np.float32)
 
-        # Focused car highlight halo
-        self._focus_ring = gl.GLScatterPlotItem(
-            pos=np.zeros((1, 3), dtype=np.float32),
-            color=np.array([[1.0, 1.0, 1.0, 0.95]], dtype=np.float32),
-            size=24.0,
-            pxMode=True,
-        )
-        self._focus_ring.setGLOptions("additive")
-        self.view.addItem(self._focus_ring)
+        for i in range(n_drv):
+            faces_list.append(self._car_faces + i * self._n_verts_car)
+            livery = self._car_colors_rgba[i]
+            fc = np.empty((self._n_faces_car, 4), dtype=np.float32)
+            fc[self._car_kinds == 0] = livery
+            fc[self._car_kinds == 1] = carbon_col
+            fc[self._car_kinds == 2] = tyre_col
+            fc[self._car_kinds == 3] = helmet_col
+            colors_list.append(fc)
 
-        # Focused car speed trail
+        self._batched_faces = np.vstack(faces_list) if faces_list else np.zeros((0, 3), dtype=np.int32)
+        self._batched_colors = np.vstack(colors_list) if colors_list else np.zeros((0, 4), dtype=np.float32)
+
+        init_verts = np.zeros((n_drv * self._n_verts_car, 3), dtype=np.float32)
+        self._cars_mesh = gl.GLMeshItem(
+            vertexes=init_verts,
+            faces=self._batched_faces,
+            faceColors=self._batched_colors,
+            smooth=False,
+            drawEdges=False,
+            shader="shaded",
+        )
+        self.view.addItem(self._cars_mesh)
+
+        # 10. Floating 3D Driver Name Tags above each F1 car
+        drv_font = QFont("Menlo", 9, QFont.Weight.Bold)
+        for i, drv in enumerate(replay.drivers):
+            qc = QColor(replay.driver_colors.get(drv, "#FFFFFF"))
+            lbl = gl.GLTextItem(pos=np.array([0.0, 0.0, -50.0]), text=drv, color=qc, font=drv_font)
+            lbl.setVisible(self._show_labels)
+            self.view.addItem(lbl)
+            self._car_labels.append(lbl)
+
+        # 11. Focused car glowing speed trail
         self._trail_item = gl.GLLinePlotItem(
             pos=np.zeros((2, 3), dtype=np.float32),
-            color=(0.88, 0.02, 0.0, 0.85),
-            width=3.0,
+            color=(0.92, 0.04, 0.04, 0.90),
+            width=3.2,
             antialias=True,
         )
         self.view.addItem(self._trail_item)
@@ -193,34 +253,74 @@ class Circuit3DViewport(QWidget):
         self.set_camera_mode(self._camera_mode)
 
     def update_cars(self, frame: np.ndarray, active: np.ndarray) -> None:
-        """Update all 20 car 3D positions in <0.2ms."""
-        if self._car_scatter is None or self._replay is None:
+        """Transform all 20 3D F1 car meshes by (X, Y, Z, yaw) in a single vectorized step."""
+        if self._cars_mesh is None or self._replay is None:
             return
 
-        pos = frame[:, :3].copy()
-        pos[:, 2] += 1.0  # Lift cars slightly above asphalt
+        n_drv = len(self._replay.drivers)
+        if n_drv == 0:
+            return
 
-        # Hide inactive/retired cars below the floor
-        sizes = np.where(active, 14.0, 0.0).astype(np.float32)
-        self._car_scatter.setData(pos=pos, color=self._car_colors_rgba, size=sizes)
+        xs = frame[:, 0]
+        ys = frame[:, 1]
+        zs = frame[:, 2] + 0.16
+        yaws = frame[:, 8]
 
-        # Focused car highlight + trail + follow camera
-        idx = int(np.clip(self._focused_idx, 0, len(pos) - 1))
+        cos_y = np.cos(yaws)
+        sin_y = np.sin(yaws)
+
+        # Vectorized rotation & translation of template [V, 3] for all N drivers -> [N, V, 3]
+        vx = self._car_verts[:, 0][None, :]  # [1, V]
+        vy = self._car_verts[:, 1][None, :]  # [1, V]
+        vz = self._car_verts[:, 2][None, :]  # [1, V]
+
+        wx = vx * cos_y[:, None] - vy * sin_y[:, None] + xs[:, None]
+        wy = vx * sin_y[:, None] + vy * cos_y[:, None] + ys[:, None]
+        wz = vz + zs[:, None]
+
+        # Park inactive/retired cars out of sight below the grid
+        inactive = ~active
+        if np.any(inactive):
+            wz[inactive, :] = -200.0
+
+        world_verts = np.stack([wx, wy, wz], axis=-1).reshape(-1, 3).astype(np.float32)
+        self._cars_mesh.setMeshData(
+            vertexes=world_verts,
+            faces=self._batched_faces,
+            faceColors=self._batched_colors,
+        )
+
+        # Update floating 3D driver labels
+        if self._show_labels:
+            for i, lbl in enumerate(self._car_labels):
+                if active[i]:
+                    lbl.setData(pos=np.array([float(xs[i]), float(ys[i]), float(zs[i]) + 2.4]))
+                    if not lbl.visible():
+                        lbl.setVisible(True)
+                elif lbl.visible():
+                    lbl.setVisible(False)
+
+        # Focused car trail & FOLLOW / CHASE camera
+        idx = int(np.clip(self._focused_idx, 0, n_drv - 1))
         if active[idx]:
-            fp = pos[idx : idx + 1]
-            if self._focus_ring is not None:
-                c = self._car_colors_rgba[idx].copy()
-                c[3] = 0.55
-                self._focus_ring.setData(pos=fp, color=c.reshape(1, 4), size=26.0)
-
-            self._trail_buf.append(pos[idx].copy())
-            if len(self._trail_buf) > 45:
+            fpos = np.array([float(xs[idx]), float(ys[idx]), float(zs[idx]) + 0.6], dtype=np.float32)
+            self._trail_buf.append(fpos)
+            if len(self._trail_buf) > 50:
                 self._trail_buf.pop(0)
             if self._trail_item is not None and len(self._trail_buf) >= 2:
-                c_line = tuple(float(v) for v in self._car_colors_rgba[idx, :3]) + (0.85,)
+                c_line = tuple(float(v) for v in self._car_colors_rgba[idx, :3]) + (0.9,)
                 self._trail_item.setData(pos=np.array(self._trail_buf, dtype=np.float32), color=c_line)
 
             if self._camera_mode == "follow":
-                target = QVector3D(float(pos[idx, 0]), float(pos[idx, 1]), float(pos[idx, 2]))
-                self.view.opts["center"] = target
+                self.view.opts["center"] = QVector3D(float(xs[idx]), float(ys[idx]), float(zs[idx]) + 1.0)
+                self.view.update()
+            elif self._camera_mode == "chase":
+                # Smooth behind-the-rear-wing chase cam following the car's live yaw!
+                self.view.opts["center"] = QVector3D(float(xs[idx]), float(ys[idx]), float(zs[idx]) + 1.2)
+                target_az = float(np.rad2deg(yaws[idx])) + 180.0
+                cur_az = float(self.view.opts.get("azimuth", target_az))
+                diff = ((target_az - cur_az + 180.0) % 360.0) - 180.0
+                self.view.opts["azimuth"] = cur_az + diff * 0.14
+                self.view.opts["elevation"] = 14.0
+                self.view.opts["distance"] = 24.0
                 self.view.update()

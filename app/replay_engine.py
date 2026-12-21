@@ -39,8 +39,8 @@ class ReplayData:
     t_start: float
     t_end: float
 
-    # Telemetry tensor shape: [T, N_drivers, 8]
-    # Channels: 0:X, 1:Y, 2:Z, 3:Speed, 4:Throttle, 5:Brake, 6:Gear, 7:DRS
+    # Telemetry tensor shape: [T, N_drivers, 9]
+    # Channels: 0:X, 1:Y, 2:Z, 3:Speed, 4:Throttle, 5:Brake, 6:Gear, 7:DRS, 8:Yaw(rad)
     frames: np.ndarray
     # Active mask shape: [T, N_drivers] (True when car has valid position)
     active: np.ndarray
@@ -51,8 +51,9 @@ class ReplayData:
     compound_idx: np.ndarray
     positions: np.ndarray  # [T, N_drivers] official/estimated race position (1..20)
 
-    # Normalized 3D track centerline [M, 3] for GPU mesh rendering
+    # Normalized 3D track centerline [M, 3] & reference lap speed [M] for GPU mesh rendering
     track_xyz: np.ndarray
+    track_speed: np.ndarray
     # Corner markers: list of (x, y, z, label)
     corners_3d: list[tuple[float, float, float, str]]
 
@@ -137,10 +138,16 @@ def build_replay_data(
         track_xyz = np.column_stack([np.append(tx, tx[0]), np.append(ty, ty[0]), np.append(tz, tz[0])]).astype(
             np.float32
         )
+        if "Speed" in ref_track_tel.columns:
+            sp = ref_track_tel["Speed"].to_numpy(dtype=np.float32)
+            track_speed = np.append(sp, sp[0]).astype(np.float32)
+        else:
+            track_speed = np.full(len(track_xyz), 200.0, dtype=np.float32)
     else:
         cx = cy = zmin = 0.0
         scale = 0.02
         track_xyz = np.zeros((2, 3), dtype=np.float32)
+        track_speed = np.zeros(2, dtype=np.float32)
 
     # Corner 3D markers
     corners_3d: list[tuple[float, float, float, str]] = []
@@ -180,7 +187,7 @@ def build_replay_data(
     times = np.linspace(t_start, t_end, n_frames, dtype=np.float64)
 
     n_drv = len(drivers)
-    frames = np.zeros((n_frames, n_drv, 8), dtype=np.float32)
+    frames = np.zeros((n_frames, n_drv, 9), dtype=np.float32)
     active = np.zeros((n_frames, n_drv), dtype=bool)
     lap_numbers = np.zeros((n_frames, n_drv), dtype=np.int16)
     positions = np.full((n_frames, n_drv), n_drv, dtype=np.int16)
@@ -225,10 +232,23 @@ def build_replay_data(
                 rx, ry = rotate_xy(px, py, rotation)
                 nx, ny, nz = _normalize_xyz(rx, ry, pz, cx, cy, zmin, scale)
 
-                frames[:, d_idx, 0] = np.interp(times, pt, nx)
-                frames[:, d_idx, 1] = np.interp(times, pt, ny)
-                frames[:, d_idx, 2] = np.interp(times, pt, nz)
+                ix = np.interp(times, pt, nx)
+                iy = np.interp(times, pt, ny)
+                iz = np.interp(times, pt, nz)
+                frames[:, d_idx, 0] = ix
+                frames[:, d_idx, 1] = iy
+                frames[:, d_idx, 2] = iz
                 active[:, d_idx] = (times >= pt[0]) & (times <= pt[-1])
+
+                # Compute smooth heading yaw (radians) along trajectory
+                dx = np.gradient(ix)
+                dy = np.gradient(iy)
+                moving = (dx * dx + dy * dy) > 1e-6
+                yaw = np.arctan2(dy, dx)
+                # Hold last valid heading when car is stationary (e.g. pit stop / grid)
+                if moving.any():
+                    yaw_series = pd.Series(np.where(moving, yaw, np.nan)).ffill().bfill().fillna(0.0)
+                    frames[:, d_idx, 8] = yaw_series.to_numpy(dtype=np.float32)
 
         # Car telemetry (Speed, Throttle, Brake, Gear, DRS)
         c_df = car_dict.get(drv_num) if drv_num else None
@@ -298,6 +318,7 @@ def build_replay_data(
         compound_idx=compound_idx,
         positions=positions,
         track_xyz=track_xyz,
+        track_speed=track_speed,
         corners_3d=corners_3d,
         fastest_laps=fastest_laps,
         circuit_info=circuit_info,
@@ -323,7 +344,9 @@ def sample_replay_frame(replay: ReplayData, t_sec: float) -> tuple[np.ndarray, n
     f_lo = replay.frames[lo]
     f_hi = replay.frames[hi]
     interp = f_lo + alpha * (f_hi - f_lo)
-    # Keep discrete gear & DRS crisp
+    # Keep discrete gear & DRS crisp, and interpolate yaw across -pi/pi wrap cleanly
     interp[:, 6] = f_lo[:, 6]
     interp[:, 7] = f_lo[:, 7]
+    dyaw = np.arctan2(np.sin(f_hi[:, 8] - f_lo[:, 8]), np.cos(f_hi[:, 8] - f_lo[:, 8]))
+    interp[:, 8] = f_lo[:, 8] + alpha * dyaw
     return interp, replay.active[lo], lo

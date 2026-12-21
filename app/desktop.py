@@ -602,7 +602,7 @@ class PitWallWindow(QMainWindow):
 
         self._cam_group = QButtonGroup(self)
         self._cam_group.setExclusive(True)
-        for label, mode in [("ORBIT", "orbit"), ("TOP", "top"), ("FOLLOW", "follow")]:
+        for label, mode in [("ORBIT", "orbit"), ("TOP", "top"), ("FOLLOW", "follow"), ("CHASE", "chase")]:
             cb = QPushButton(label)
             cb.setCheckable(True)
             if mode == "orbit":
@@ -610,6 +610,22 @@ class PitWallWindow(QMainWindow):
             cb.clicked.connect(lambda _=False, m=mode: self.viewport3d.set_camera_mode(m))
             self._cam_group.addButton(cb)
             tr.addWidget(cb)
+
+        ov_sep = QLabel("|")
+        ov_sep.setStyleSheet("color: #252A38;")
+        tr.addWidget(ov_sep)
+
+        self.btn_line = QPushButton("LINE")
+        self.btn_line.setCheckable(True)
+        self.btn_line.setChecked(True)
+        self.btn_line.clicked.connect(lambda checked: self.viewport3d.set_show_racing_line(checked))
+        tr.addWidget(self.btn_line)
+
+        self.btn_tags = QPushButton("TAGS")
+        self.btn_tags.setCheckable(True)
+        self.btn_tags.setChecked(True)
+        self.btn_tags.clicked.connect(lambda checked: self.viewport3d.set_show_labels(checked))
+        tr.addWidget(self.btn_tags)
 
         hl.addLayout(tr)
 
