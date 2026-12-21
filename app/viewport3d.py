@@ -12,6 +12,7 @@ from app.models3d import (
     build_kerbs_mesh,
     build_ribbon,
     build_start_gantry_mesh,
+    build_track_barriers_mesh,
     compute_track_frame,
     speed_to_rgba,
 )
@@ -169,10 +170,22 @@ class Circuit3DViewport(QWidget):
             self._racing_line_item.setVisible(self._show_racing_line)
             self.view.addItem(self._racing_line_item)
 
-            # 6. 3D Start/Finish Gantry Arch & Scarlet Grid Line
-            gv, gf, gc = build_start_gantry_mesh(track[0], tangents[0], normals[0], half_width=6.2, height=6.8)
-            gantry = gl.GLMeshItem(vertexes=gv, faces=gf, faceColors=gc, smooth=False, drawEdges=False)
-            self.view.addItem(gantry)
+            # 6. 3D Start/Finish Gantry + 3 Sector Overhead Arches (DHL yellow / F1 red) + Barriers
+            gantry_specs = [
+                (0, [0.92, 0.04, 0.04, 1.0]),
+                (len(track) // 4, [0.98, 0.80, 0.08, 1.0]),
+                (len(track) // 2, [0.98, 0.80, 0.08, 1.0]),
+                ((3 * len(track)) // 4, [0.08, 0.72, 0.45, 1.0]),
+            ]
+            for g_idx, g_col in gantry_specs:
+                gv, gf, gc = build_start_gantry_mesh(
+                    track[g_idx], tangents[g_idx], normals[g_idx], half_width=6.2, height=6.8, accent_rgba=g_col
+                )
+                self.view.addItem(gl.GLMeshItem(vertexes=gv, faces=gf, faceColors=gc, smooth=False, drawEdges=False))
+
+            bv, bf, bc = build_track_barriers_mesh(track, normals, offset=9.6, height=1.4)
+            if len(bf) > 0:
+                self.view.addItem(gl.GLMeshItem(vertexes=bv, faces=bf, faceColors=bc, smooth=False, drawEdges=False))
 
             sf_line = gl.GLLinePlotItem(
                 pos=np.array([left_edge[0] + [0, 0, 0.15], right_edge[0] + [0, 0, 0.15]], dtype=np.float32),

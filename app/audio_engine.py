@@ -70,11 +70,13 @@ class F1AudioEngine:
         self._sink: QAudioSink | None = None
         self._io: QIODevice | None = None
         self._samples: dict[str, np.ndarray] = {}
+        self._off_samples: dict[str, np.ndarray] = {}
         self._cursor: float = 0.0
+        self._off_cursor: float = 0.0
         self._cur_rate: float = 1.0
         self._prev_gear: int = 1
         self._shift_cut: int = 0
-        self._volume: float = 0.55
+        self._volume: float = 0.60
         self._synth_phase: float = 0.0
         self._load_all_samples()
 
@@ -83,6 +85,9 @@ class F1AudioEngine:
             arr = _load_wav_float(AUDIO_DIR / fname)
             if arr is not None and len(arr) > SAMPLE_RATE:
                 self._samples[pu] = arr
+            off_arr = _load_wav_float(AUDIO_DIR / fname.replace(".wav", "_off.wav"))
+            if off_arr is not None and len(off_arr) > SAMPLE_RATE:
+                self._off_samples[pu] = off_arr
 
     def has_real_sample(self, team_name: str) -> bool:
         return get_power_unit_for_team(team_name) in self._samples
@@ -139,8 +144,24 @@ class F1AudioEngine:
             idx0 = positions.astype(np.int64)
             idx1 = (idx0 + 1) % n_len
             frac = (positions - idx0).astype(np.float32)
-            sig = sample[idx0] * (1.0 - frac) + sample[idx1] * frac
-            gain = (0.42 + 0.58 * thr) * self._volume
+            sig_on = sample[idx0] * (1.0 - frac) + sample[idx1] * frac
+
+            # Crossfade with real off-throttle / downshift recording when lifting off!
+            off_sample = self._off_samples.get(pu)
+            if off_sample is not None:
+                o_len = len(off_sample)
+                o_pos = (self._off_cursor + np.cumsum(rates * 0.92)) % o_len
+                self._off_cursor = float(o_pos[-1])
+                oi0 = o_pos.astype(np.int64)
+                oi1 = (oi0 + 1) % o_len
+                ofrac = (o_pos - oi0).astype(np.float32)
+                sig_off = off_sample[oi0] * (1.0 - ofrac) + off_sample[oi1] * ofrac
+                blend = float(np.clip(thr * 1.4, 0.0, 1.0))
+                sig = sig_on * blend + sig_off * (1.0 - blend)
+            else:
+                sig = sig_on
+
+            gain = (0.48 + 0.52 * thr) * self._volume
             sig = sig * gain
         else:
             # Fallback V6 synth if no WAV cached

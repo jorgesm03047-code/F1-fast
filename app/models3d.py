@@ -308,17 +308,23 @@ def build_kerbs_mesh(
 
 
 def build_start_gantry_mesh(
-    origin: np.ndarray, tangent: np.ndarray, normal: np.ndarray, half_width: float = 6.2, height: float = 6.8
+    origin: np.ndarray,
+    tangent: np.ndarray,
+    normal: np.ndarray,
+    half_width: float = 6.2,
+    height: float = 6.8,
+    accent_rgba: list[float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     yaw = float(np.arctan2(tangent[1], tangent[0]))
     c, s = np.cos(yaw), np.sin(yaw)
     rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float32)
+    bar_col = accent_rgba or [0.92, 0.04, 0.04, 1.0]
 
     parts = [
-        (_box_mesh(-0.4, 0.4, half_width, half_width + 0.75, 0.0, height), [0.18, 0.21, 0.28, 1.0]),
-        (_box_mesh(-0.4, 0.4, -half_width - 0.75, -half_width, 0.0, height), [0.18, 0.21, 0.28, 1.0]),
-        (_box_mesh(-0.5, 0.5, -half_width - 0.8, half_width + 0.8, height - 1.0, height + 0.4), [0.10, 0.12, 0.17, 1.0]),
-        (_box_mesh(-0.56, 0.56, -half_width * 0.78, half_width * 0.78, height - 0.5, height - 0.1), [0.92, 0.04, 0.04, 1.0]),
+        (_box_mesh(-0.4, 0.4, half_width, half_width + 0.75, 0.0, height), [0.22, 0.25, 0.32, 1.0]),
+        (_box_mesh(-0.4, 0.4, -half_width - 0.75, -half_width, 0.0, height), [0.22, 0.25, 0.32, 1.0]),
+        (_box_mesh(-0.5, 0.5, -half_width - 0.8, half_width + 0.8, height - 1.1, height + 0.45), [0.12, 0.14, 0.20, 1.0]),
+        (_box_mesh(-0.58, 0.58, -half_width * 0.85, half_width * 0.85, height - 0.65, height - 0.05), bar_col),
     ]
 
     verts_list, faces_list, colors_list = [], [], []
@@ -330,6 +336,39 @@ def build_start_gantry_mesh(
         colors_list.append(np.tile(np.array(col, dtype=np.float32), (len(f), 1)))
         v_off += len(v)
 
+    return np.vstack(verts_list), np.vstack(faces_list), np.vstack(colors_list)
+
+
+def build_track_barriers_mesh(
+    pts: np.ndarray, normals: np.ndarray, offset: float = 9.2, height: float = 1.45
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build low 3D trackside safety walls along both sides for realistic ONBOARD speed sense."""
+    verts_list, faces_list, colors_list = [], [], []
+    v_off = 0
+    c_light = np.array([0.62, 0.66, 0.72, 0.92], dtype=np.float32)
+    c_accent = np.array([0.82, 0.12, 0.10, 0.92], dtype=np.float32)
+
+    step = 2
+    idxs = list(range(0, len(pts) - 1, step))
+    for side in (-1.0, 1.0):
+        for k in range(len(idxs) - 1):
+            i0, i1 = idxs[k], idxs[k + 1]
+            b0 = pts[i0] + normals[i0] * (side * offset)
+            b1 = pts[i1] + normals[i1] * (side * offset)
+            t0 = b0 + np.array([0, 0, height], dtype=np.float32)
+            t1 = b1 + np.array([0, 0, height], dtype=np.float32)
+            verts_list.append(np.array([b0, b1, t0, t1], dtype=np.float32))
+            faces_list.append(np.array([[v_off, v_off + 1, v_off + 2], [v_off + 1, v_off + 3, v_off + 2]], dtype=np.int32))
+            col = c_accent if (k % 9 == 0) else c_light
+            colors_list.append(np.vstack([col, col]))
+            v_off += 4
+
+    if not verts_list:
+        return (
+            np.zeros((0, 3), dtype=np.float32),
+            np.zeros((0, 3), dtype=np.int32),
+            np.zeros((0, 4), dtype=np.float32),
+        )
     return np.vstack(verts_list), np.vstack(faces_list), np.vstack(colors_list)
 
 
